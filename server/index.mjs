@@ -1,0 +1,696 @@
+import express from 'express';
+import cors from 'cors';
+import multer from 'multer';
+import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import {
+  sendGlbToBlender,
+  buildBlenderImportScript,
+  convertGlbToFbxViaBlender,
+  pingBlender,
+} from './blenderBridge.mjs';
+import { writeDemoGlb } from './glbGenerator.mjs';
+import { convertGlbToStlBuffer } from './exportConverter.mjs';
+import { TeamStore } from './authStore.mjs';
+import { StorageAdapter } from './storageAdapter.mjs';
+import { BillingStore, ACTION_COSTS } from './billingStore.mjs';
+import { repaintGlbLocal, REPAINT_PRESETS } from './glbRepainter.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_DIR = path.resolve(__dirname, '..');
+const DIST_DIR = path.join(ROOT_DIR, 'dist');
+const STORAGE_DIR = path.join(ROOT_DIR, 'storage');
+const UPLOADS_DIR = path.join(STORAGE_DIR, 'uploads');
+const MODELS_DIR = path.join(STORAGE_DIR, 'models');
+const ASSETS_DB = path.join(STORAGE_DIR, 'assets.json');
+const CONFIG_DB = path.join(STORAGE_DIR, 'config.json');
+const TEAM_DB = path.join(STORAGE_DIR, 'team_db.json');
+const BILLING_DB = path.join(STORAGE_DIR, 'billing_db.json');
+
+await fs.mkdir(UPLOADS_DIR, { recursive: true });
+await fs.mkdir(MODELS_DIR, { recursive: true });
+
+const teamStore = new TeamStore(TEAM_DB);
+const billingStore = new BillingStore(BILLING_DB);
+const storageAdapter = new StorageAdapter({ localDir: MODELS_DIR, publicPrefix: '/storage/models' });
+
+const DEFAULT_CONFIG = {
+  workerMode: 'demo',
+  workerUrl: process.env.FORGE3D_WORKER_URL || '',
+  workerApiKey: process.env.FORGE3D_WORKER_API_KEY || '',
+  blenderHost: process.env.FORGE3D_BLENDER_HOST || '127.0.0.1',
+  blenderPort: Number(process.env.FORGE3D_BLENDER_PORT || 9876),
+};
+
+async function readJson(file, fallback) {
+  try {
+    return JSON.parse(await fs.readFile(file, 'utf8'));
+  } catch {
+    return fallback;
+  }
+}
+
+async function writeJson(file, data) {
+  await fs.writeFile(file, JSON.stringify(data, null, 2), 'utf8');
+}
+
+function getBearerToken(req) {
+  const h = req.headers.authorization || '';
+  return h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+}
+
+async function resolveOwnerKey(req) {
+  const info = await teamStore.getSessionInfo(getBearerToken(req));
+  return {
+    ownerKey: info.user?.id || 'guest',
+    username: info.user?.username || 'Guest',
+    info,
+  };
+}
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '25mb' }));
+app.use('/storage', express.static(STORAGE_DIR));
+
+const upload = multer({
+  dest: UPLOADS_DIR,
+  limits: { fileSize: 150 * 1024 * 1024 },
+});
+
+const jobs = new Map();
+
+const ENGINES = [
+  {
+    id: 'hunyuan3d-2.1',
+    name: 'Hunyuan3D 2.1',
+    badge: 'Best Characters + Multi-View + Native PBR',
+    license: 'Tencent Community',
+    description: 'Two-stage Shape DiT (Single & 4-View MV) + Native PBR Paint. Crisp armor seams & characters.',
+    supportsMultiView: true,
+    estimatedSeconds: 45,
+  },
+  {
+    id: 'trellis',
+    name: 'TRELLIS (MIT)',
+    badge: 'Commercial MIT Open-Source + Multi-View',
+    license: 'MIT License',
+    description: 'Structured O-Voxel architecture supporting Textured GLB Mesh & 3D Gaussian Splatting.',
+    supportsMultiView: true,
+    estimatedSeconds: 35,
+  },
+  {
+    id: 'triposg',
+    name: 'TripoSG Fast',
+    badge: 'Ultra-Fast Draft & Sculpt',
+    license: 'Open Weights',
+    description: 'High-speed geometry generator inspired by Tripo for rapid prototyping and blockouts.',
+    supportsMultiView: false,
+    estimatedSeconds: 18,
+  },
+];
+
+// ==========================================================
+// 1. HEALTH, ENGINES & LIVE CONNECTION PING
+// ==========================================================
+app.get('/api/health', async (_req, res) => {
+  const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+  res.json({
+    ok: true,
+    service: 'Forge3D Studio API (v4.0 SaaS + Re-Paint Edition)',
+    version: '4.0.0',
+    workerMode: cfg.workerMode,
+    workerConfigured: Boolean(cfg.workerUrl),
+    storageDriver: storageAdapter.driverName,
+    databaseConfigured: Boolean(process.env.DATABASE_URL),
+    blenderTarget: `${cfg.blenderHost}:${cfg.blenderPort}`,
+    productionStaticReady: existsSync(path.join(DIST_DIR, 'index.html')),
+  });
+});
+
+app.get('/api/engines', (_req, res) => {
+  res.json({ engines: ENGINES });
+});
+
+app.post('/api/worker/ping', async (req, res) => {
+  const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+  const workerUrl = (req.body?.workerUrl ?? cfg.workerUrl).trim().replace(/\/+$/, '');
+  const blenderHost = req.body?.blenderHost ?? cfg.blenderHost;
+  const blenderPort = Number(req.body?.blenderPort ?? cfg.blenderPort);
+
+  let workerStatus = { ok: false, message: 'No GPU Worker URL configured (using Local Demo Mode)' };
+  if (workerUrl) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 6000);
+      const r = await fetch(`${workerUrl}/health`, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (r.ok) {
+        const data = await r.json().catch(() => ({}));
+        workerStatus = { ok: true, message: `GPU Worker Online (${data.worker || 'ready'})`, details: data };
+      } else {
+        workerStatus = { ok: false, message: `Worker responded HTTP ${r.status}` };
+      }
+    } catch (e) {
+      workerStatus = { ok: false, message: `Unreachable: ${e.message}` };
+    }
+  }
+
+  const blenderStatus = await pingBlender(blenderHost, blenderPort);
+  res.json({ worker: workerStatus, blender: { ok: blenderStatus.ok, message: blenderStatus.message } });
+});
+
+// ==========================================================
+// 2. PHASE 4: SAAS CREDITS & PROMPTPAY / STRIPE BILLING
+// ==========================================================
+app.get('/api/billing/wallet', async (req, res) => {
+  const { ownerKey } = await resolveOwnerKey(req);
+  const wallet = await billingStore.getWallet(ownerKey);
+  res.json({ ok: true, ...wallet });
+});
+
+app.post('/api/billing/topup', async (req, res) => {
+  try {
+    const { ownerKey } = await resolveOwnerKey(req);
+    const { packageId = 'creator', method = 'promptpay' } = req.body || {};
+    const order = await billingStore.createTopUpOrder({ ownerKey, packageId, method });
+    res.json({ ok: true, order });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/billing/confirm', async (req, res) => {
+  try {
+    const { orderId } = req.body || {};
+    const result = await billingStore.confirmOrder(orderId);
+    res.json({ ok: true, ...result });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+// ==========================================================
+// 3. TEAM AUTH, WORKSPACES & PUBLIC SHARE LINKS
+// ==========================================================
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const data = await teamStore.register(req.body || {});
+    res.json({ ok: true, ...data });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const data = await teamStore.login(req.body || {});
+    res.json({ ok: true, ...data });
+  } catch (e) {
+    res.status(401).json({ ok: false, error: e.message });
+  }
+});
+
+app.get('/api/auth/me', async (req, res) => {
+  const info = await teamStore.getSessionInfo(getBearerToken(req));
+  res.json({ ok: true, ...info });
+});
+
+app.post('/api/workspaces', async (req, res) => {
+  try {
+    const { info } = await resolveOwnerKey(req);
+    const ws = await teamStore.createWorkspace({ name: req.body?.name, ownerId: info.user?.id || 'guest' });
+    res.json({ ok: true, workspace: ws });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/workspaces/join', async (req, res) => {
+  try {
+    const { info } = await resolveOwnerKey(req);
+    const ws = await teamStore.joinWorkspace({ inviteCode: req.body?.inviteCode, userId: info.user?.id || null });
+    res.json({ ok: true, workspace: ws });
+  } catch (e) {
+    res.status(404).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/share', async (req, res) => {
+  const { assetId } = req.body || {};
+  const assets = await readJson(ASSETS_DB, []);
+  const asset = assets.find((a) => a.id === assetId);
+  if (!asset) return res.status(404).json({ ok: false, error: 'Asset not found' });
+
+  const { username } = await resolveOwnerKey(req);
+  const share = await teamStore.createShareLink({ assetId, createdBy: username });
+  res.json({ ok: true, share, sharePath: `/share/${share.shareId}` });
+});
+
+app.get('/api/share/:shareId', async (req, res) => {
+  const share = await teamStore.resolveShareLink(req.params.shareId);
+  if (!share) return res.status(404).json({ ok: false, error: 'Share link not found' });
+  const assets = await readJson(ASSETS_DB, []);
+  const asset = assets.find((a) => a.id === share.assetId);
+  if (!asset) return res.status(404).json({ ok: false, error: 'Shared asset no longer exists' });
+  res.json({ ok: true, share, asset });
+});
+
+// ==========================================================
+// 4. SETTINGS & AUTO MULTI-VIEW
+// ==========================================================
+app.get('/api/config', async (_req, res) => {
+  res.json(await readJson(CONFIG_DB, DEFAULT_CONFIG));
+});
+
+app.post('/api/config', async (req, res) => {
+  const prev = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+  const next = {
+    ...prev,
+    workerMode: req.body.workerMode ?? prev.workerMode,
+    workerUrl: (req.body.workerUrl ?? prev.workerUrl).trim().replace(/\/+$/, ''),
+    workerApiKey: req.body.workerApiKey ?? prev.workerApiKey,
+    blenderHost: req.body.blenderHost ?? prev.blenderHost,
+    blenderPort: Number(req.body.blenderPort ?? prev.blenderPort),
+  };
+  await writeJson(CONFIG_DB, next);
+  res.json({ ok: true, config: next });
+});
+
+app.post('/api/multiview/synthesize', upload.single('image'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ ok: false, error: 'Upload a Front image first' });
+  const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+  const id = crypto.randomUUID().slice(0, 8);
+  const ext = path.extname(req.file.originalname || '.png') || '.png';
+  const savedFront = path.join(UPLOADS_DIR, `mv_${id}_front${ext}`);
+  await fs.rename(req.file.path, savedFront);
+  const frontUrl = `/storage/uploads/${path.basename(savedFront)}`;
+
+  if (cfg.workerMode !== 'demo' && cfg.workerUrl) {
+    try {
+      const form = new FormData();
+      form.append('image', new Blob([await fs.readFile(savedFront)]), path.basename(savedFront));
+      const headers = cfg.workerApiKey ? { Authorization: `Bearer ${cfg.workerApiKey}` } : {};
+      const r = await fetch(`${cfg.workerUrl}/multiview`, { method: 'POST', headers, body: form });
+      if (r.ok) {
+        const data = await r.json();
+        return res.json({ ok: true, mode: 'gpu', views: data.views });
+      }
+    } catch {}
+  }
+
+  res.json({
+    ok: true,
+    mode: 'local_prep',
+    message: 'เตรียมช่อง 4 มุมเรียบร้อย (เชื่อมต่อ Colab/Modal GPU ที่เปิด Zero123++ เพื่อเจนมุมข้าง/ด้านหลังอัตโนมัติ)',
+    views: [frontUrl, frontUrl, frontUrl, frontUrl],
+  });
+});
+
+// ==========================================================
+// 5. PHASE 4: AI TEXTURE RE-PAINTING ON EXISTING 3D MODELS
+// ==========================================================
+app.get('/api/repaint/presets', (_req, res) => {
+  res.json({
+    presets: Object.entries(REPAINT_PRESETS).map(([id, p]) => ({ id, label: p.label })),
+  });
+});
+
+app.post('/api/assets/:id/repaint', async (req, res) => {
+  const { ownerKey, username } = await resolveOwnerKey(req);
+  const assets = await readJson(ASSETS_DB, []);
+  const srcAsset = assets.find((a) => a.id === req.params.id);
+  if (!srcAsset) return res.status(404).json({ ok: false, error: 'Source asset not found' });
+
+  const { prompt = '', presetId = '' } = req.body || {};
+  const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+  const cost = cfg.workerMode === 'demo' ? 0 : ACTION_COSTS.repaint;
+  const charge = await billingStore.chargeCredits(ownerKey, cost, `AI Re-Paint: ${srcAsset.name}`);
+  if (!charge.ok) return res.status(402).json({ ok: false, error: charge.error });
+
+  const newId = crypto.randomUUID().slice(0, 8);
+  const newFilename = `${newId}.glb`;
+  const srcPath = path.join(MODELS_DIR, srcAsset.filename);
+  const outPath = path.join(MODELS_DIR, newFilename);
+
+  let styleLabel = prompt.slice(0, 32) || 'Re-Painted';
+  let publicUrl = `/storage/models/${newFilename}`;
+
+  try {
+    if (cfg.workerMode !== 'demo' && cfg.workerUrl) {
+      const form = new FormData();
+      form.append('model', new Blob([await fs.readFile(srcPath)]), srcAsset.filename);
+      form.append('prompt', prompt || REPAINT_PRESETS[presetId]?.label || 'glossy white and navy armor');
+      const headers = cfg.workerApiKey ? { Authorization: `Bearer ${cfg.workerApiKey}` } : {};
+      const r = await fetch(`${cfg.workerUrl}/repaint`, { method: 'POST', headers, body: form });
+      if (r.ok) {
+        const buf = Buffer.from(await r.arrayBuffer());
+        const stored = await storageAdapter.putObject(newFilename, buf);
+        publicUrl = stored.publicUrl;
+      } else {
+        const rep = await repaintGlbLocal({ inputPath: srcPath, outputPath: outPath, prompt, presetId });
+        styleLabel = rep.styleLabel;
+        const stored = await storageAdapter.putObject(newFilename, await fs.readFile(outPath));
+        publicUrl = stored.publicUrl;
+      }
+    } else {
+      const rep = await repaintGlbLocal({ inputPath: srcPath, outputPath: outPath, prompt, presetId });
+      styleLabel = rep.styleLabel;
+      const stored = await storageAdapter.putObject(newFilename, await fs.readFile(outPath));
+      publicUrl = stored.publicUrl;
+    }
+
+    const stat = await fs.stat(outPath);
+    const newAsset = {
+      ...srcAsset,
+      id: newId,
+      name: `${srcAsset.name} [${styleLabel}]`,
+      engine: cfg.workerMode === 'demo' ? 'AI Re-Paint (Local PBR)' : 'Hunyuan3D-Paint (GPU)',
+      createdBy: username,
+      filename: newFilename,
+      modelUrl: publicUrl,
+      byteSize: stat.size,
+      createdAt: new Date().toISOString(),
+    };
+
+    assets.unshift(newAsset);
+    await writeJson(ASSETS_DB, assets);
+    res.json({ ok: true, asset: newAsset, charged: cost });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: `Re-Paint failed: ${e.message}` });
+  }
+});
+
+// ==========================================================
+// 6. TEAM ASSET LIBRARY + FREE MULTI-FORMAT EXPORT
+// ==========================================================
+app.get('/api/assets', async (req, res) => {
+  const all = await readJson(ASSETS_DB, []);
+  const wsId = req.query.workspaceId;
+  const filtered = wsId ? all.filter((a) => (a.workspaceId || 'ws_default') === wsId) : all;
+  res.json({ assets: filtered });
+});
+
+app.delete('/api/assets/:id', async (req, res) => {
+  const assets = await readJson(ASSETS_DB, []);
+  const target = assets.find((a) => a.id === req.params.id);
+  if (!target) return res.status(404).json({ error: 'Asset not found' });
+  await writeJson(ASSETS_DB, assets.filter((a) => a.id !== req.params.id));
+  try { await fs.unlink(path.join(MODELS_DIR, target.filename)); } catch {}
+  res.json({ ok: true });
+});
+
+app.post('/api/assets/import', upload.single('model'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Missing .glb/.gltf model file' });
+  const { username } = await resolveOwnerKey(req);
+  const id = crypto.randomUUID().slice(0, 8);
+  const ext = path.extname(req.file.originalname || '.glb').toLowerCase() || '.glb';
+  const filename = `${id}${ext}`;
+  const rawBuf = await fs.readFile(req.file.path);
+  await fs.unlink(req.file.path).catch(() => {});
+
+  const stored = await storageAdapter.putObject(filename, rawBuf);
+  const asset = {
+    id,
+    workspaceId: req.body.workspaceId || 'ws_default',
+    createdBy: username,
+    name: req.body.name || req.file.originalname.replace(ext, ''),
+    engine: 'imported',
+    quality: 'Imported',
+    polycount: 0,
+    filename,
+    modelUrl: stored.publicUrl,
+    previewImageUrl: null,
+    byteSize: rawBuf.length,
+    createdAt: new Date().toISOString(),
+  };
+
+  const assets = await readJson(ASSETS_DB, []);
+  assets.unshift(asset);
+  await writeJson(ASSETS_DB, assets);
+  res.json({ ok: true, asset });
+});
+
+app.get('/api/assets/:id/download', async (req, res) => {
+  const assets = await readJson(ASSETS_DB, []);
+  const asset = assets.find((a) => a.id === req.params.id);
+  if (!asset) return res.status(404).json({ error: 'Asset not found' });
+  const cleanName = `${asset.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.glb`;
+  res.download(path.join(MODELS_DIR, asset.filename), cleanName);
+});
+
+app.get('/api/assets/:id/download/stl', async (req, res) => {
+  const assets = await readJson(ASSETS_DB, []);
+  const asset = assets.find((a) => a.id === req.params.id);
+  if (!asset) return res.status(404).json({ error: 'Asset not found' });
+  try {
+    const { buffer } = await convertGlbToStlBuffer(path.join(MODELS_DIR, asset.filename));
+    const cleanName = `${asset.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.stl`;
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${cleanName}"`);
+    res.send(buffer);
+  } catch (e) {
+    res.status(500).json({ error: `STL conversion failed: ${e.message}` });
+  }
+});
+
+app.post('/api/blender/export-fbx', async (req, res) => {
+  const { assetId } = req.body || {};
+  const assets = await readJson(ASSETS_DB, []);
+  const asset = assets.find((a) => a.id === assetId);
+  if (!asset) return res.status(404).json({ ok: false, message: 'Asset not found' });
+
+  const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+  const fbxFile = `${asset.id}.fbx`;
+  const result = await convertGlbToFbxViaBlender({
+    glbPath: path.join(MODELS_DIR, asset.filename),
+    fbxOutPath: path.join(MODELS_DIR, fbxFile),
+    host: cfg.blenderHost,
+    port: cfg.blenderPort,
+  });
+
+  if (!result.ok) return res.json(result);
+  res.json({ ok: true, downloadUrl: `/storage/models/${fbxFile}`, message: 'Exported .FBX via Blender!' });
+});
+
+// ==========================================================
+// 7. MULTI-ENGINE + MULTI-VIEW GENERATION (WITH CREDIT METERING)
+// ==========================================================
+app.post(
+  '/api/generate',
+  upload.fields([
+    { name: 'image', maxCount: 1 },
+    { name: 'views', maxCount: 4 },
+  ]),
+  async (req, res) => {
+    const viewFiles = req.files?.views || [];
+    const mainImg = req.files?.image?.[0] || viewFiles[0];
+    if (!mainImg) return res.status(400).json({ error: 'Please upload at least one reference image.' });
+
+    const { ownerKey, username } = await resolveOwnerKey(req);
+    const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+    const quality = req.body.quality || 'hd_pbr';
+    const cost = cfg.workerMode === 'demo' ? 0 : quality === 'hd_pbr' ? ACTION_COSTS.hd_pbr : ACTION_COSTS.draft;
+    const charge = await billingStore.chargeCredits(ownerKey, cost, `Generate 3D (${req.body.engine || 'hunyuan3d-2.1'})`);
+    if (!charge.ok) return res.status(402).json({ ok: false, error: charge.error });
+
+    const jobId = crypto.randomUUID().slice(0, 8);
+    const engine = req.body.engine || 'hunyuan3d-2.1';
+    const polycount = Number(req.body.polycount || 35000);
+    const topology = req.body.topology || 'quad';
+    const symmetry = req.body.symmetry === 'true';
+    const removeBg = req.body.removeBg !== 'false';
+    const workspaceId = req.body.workspaceId || 'ws_default';
+    const assetName = (req.body.name || mainImg.originalname.replace(/\.[^.]+$/, '') || `Model_${jobId}`).slice(0, 60);
+
+    const allUploaded = viewFiles.length > 0 ? viewFiles : [mainImg];
+    const savedPaths = [];
+    for (let i = 0; i < allUploaded.length; i++) {
+      const f = allUploaded[i];
+      const ext = path.extname(f.originalname || '.png') || '.png';
+      const target = path.join(UPLOADS_DIR, `ref_${jobId}_v${i}${ext}`);
+      await fs.rename(f.path, target);
+      savedPaths.push(target);
+    }
+
+    const job = {
+      id: jobId,
+      status: 'queued',
+      progress: 10,
+      stage: savedPaths.length > 1
+        ? `Preparing ${savedPaths.length}-angle Multi-View reference set...`
+        : 'Preparing reference image & background isolation...',
+      engine,
+      quality,
+      polycount,
+      topology,
+      symmetry,
+      removeBg,
+      workspaceId,
+      createdBy: username,
+      viewCount: savedPaths.length,
+      assetName,
+      previewImageUrl: `/storage/uploads/${path.basename(savedPaths[0])}`,
+      asset: null,
+      error: null,
+      createdAt: new Date().toISOString(),
+    };
+    jobs.set(jobId, job);
+
+    runGenerationJob(job, savedPaths).catch((err) => {
+      job.status = 'failed';
+      job.error = err?.message || String(err);
+      job.stage = 'Generation failed';
+    });
+
+    res.json({ ok: true, job, charged: cost });
+  },
+);
+
+app.get('/api/jobs/:id', (req, res) => {
+  const job = jobs.get(req.params.id);
+  if (!job) return res.status(404).json({ error: 'Job not found' });
+  res.json({ job });
+});
+
+async function runGenerationJob(job, viewPaths) {
+  const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+  const outFilename = `${job.id}.glb`;
+  const outPath = path.join(MODELS_DIR, outFilename);
+  job.status = 'processing';
+
+  let glbBuffer;
+  if (cfg.workerMode !== 'demo' && cfg.workerUrl) {
+    job.progress = 24;
+    job.stage = `Dispatching ${viewPaths.length} view(s) to ${cfg.workerMode.toUpperCase()} GPU (${job.engine})...`;
+
+    const form = new FormData();
+    form.append('image', new Blob([await fs.readFile(viewPaths[0])]), path.basename(viewPaths[0]));
+    for (const vp of viewPaths) {
+      form.append('views', new Blob([await fs.readFile(vp)]), path.basename(vp));
+    }
+    form.append('engine', job.engine);
+    form.append('quality', job.quality);
+    form.append('polycount', String(job.polycount));
+    form.append('topology', job.topology);
+    form.append('symmetry', String(job.symmetry));
+    form.append('remove_bg', String(job.removeBg));
+
+    const headers = cfg.workerApiKey ? { Authorization: `Bearer ${cfg.workerApiKey}` } : {};
+    job.progress = 55;
+    job.stage = `Synthesizing 3D mesh + Auto-Retopo (${(job.polycount / 1000).toFixed(0)}k) & PBR on remote GPU...`;
+
+    const resp = await fetch(`${cfg.workerUrl}/generate`, { method: 'POST', headers, body: form });
+    if (!resp.ok) throw new Error(`GPU Worker error (${resp.status}): ${(await resp.text()).slice(0, 240)}`);
+    glbBuffer = Buffer.from(await resp.arrayBuffer());
+  } else {
+    const steps = [
+      [28, `Removing background on ${viewPaths.length} view(s)...`],
+      [56, `Running ${job.engine} geometry + Auto-Retopo (${(job.polycount / 1000).toFixed(0)}k, Demo Mode)...`],
+      [84, 'Baking PBR ceramic/metallic material & packing binary GLB...'],
+    ];
+    for (const [pct, msg] of steps) {
+      job.progress = pct;
+      job.stage = msg;
+      await new Promise((r) => setTimeout(r, 420));
+    }
+    await writeDemoGlb(outPath, { polycount: job.polycount });
+    glbBuffer = await fs.readFile(outPath);
+  }
+
+  job.progress = 92;
+  job.stage = `Saving GLB via ${storageAdapter.driverName}...`;
+  const stored = await storageAdapter.putObject(outFilename, glbBuffer);
+
+  const asset = {
+    id: job.id,
+    workspaceId: job.workspaceId || 'ws_default',
+    createdBy: job.createdBy || 'Guest',
+    name: job.assetName,
+    engine: cfg.workerMode === 'demo' ? `${job.engine} (Demo)` : job.engine,
+    quality: job.quality === 'hd_pbr' ? 'HD + Native PBR' : 'Draft Fast',
+    polycount: job.polycount,
+    topology: job.topology,
+    viewCount: viewPaths.length,
+    filename: outFilename,
+    modelUrl: stored.publicUrl,
+    previewImageUrl: job.previewImageUrl,
+    byteSize: glbBuffer.length,
+    createdAt: new Date().toISOString(),
+  };
+
+  const assets = await readJson(ASSETS_DB, []);
+  assets.unshift(asset);
+  await writeJson(ASSETS_DB, assets);
+
+  job.asset = asset;
+  job.progress = 100;
+  job.stage = 'Completed — ready for AI Re-Paint, free export, share & Blender!';
+  job.status = 'completed';
+}
+
+// ==========================================================
+// 8. BLENDER BRIDGE
+// ==========================================================
+app.post('/api/blender/send', async (req, res) => {
+  const {
+    assetId,
+    targetHeight = 1.75,
+    clearScene = false,
+    setupStudio = true,
+    enhancePbr = true,
+    autoRig = false,
+  } = req.body || {};
+
+  const assets = await readJson(ASSETS_DB, []);
+  const asset = assets.find((a) => a.id === assetId);
+  if (!asset) return res.status(404).json({ ok: false, message: 'Asset not found' });
+
+  const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+  const result = await sendGlbToBlender({
+    glbPath: path.join(MODELS_DIR, asset.filename),
+    host: cfg.blenderHost,
+    port: cfg.blenderPort,
+    targetHeight,
+    clearScene,
+    setupStudio,
+    enhancePbr,
+    autoRig,
+  });
+  res.json(result);
+});
+
+app.get('/api/blender/script/:id', async (req, res) => {
+  const assets = await readJson(ASSETS_DB, []);
+  const asset = assets.find((a) => a.id === req.params.id);
+  if (!asset) return res.status(404).send('Asset not found');
+  const autoRig = req.query.rig === '1';
+  const script = buildBlenderImportScript(path.join(MODELS_DIR, asset.filename), {
+    setupStudio: true,
+    enhancePbr: true,
+    autoRig,
+  });
+  res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="forge3d_${autoRig ? 'rig_' : ''}${asset.id}.py"`);
+  res.send(script);
+});
+
+// ==========================================================
+// 9. PRODUCTION STATIC SPA SERVING
+// ==========================================================
+if (existsSync(path.join(DIST_DIR, 'index.html'))) {
+  app.use(express.static(DIST_DIR));
+  app.get('/{*splat}', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/storage')) return next();
+    res.sendFile(path.join(DIST_DIR, 'index.html'));
+  });
+}
+
+const PORT = Number(process.env.PORT || 8787);
+const HOST = process.env.HOST || '0.0.0.0';
+app.listen(PORT, HOST, () => {
+  console.log(`Forge3D Studio API v4.0 (SaaS + Re-Paint) listening on http://${HOST}:${PORT} [${storageAdapter.driverName}]`);
+});

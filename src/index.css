@@ -1,0 +1,102 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Space Grotesk", "Noto Sans Thai", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter", "Noto Sans Thai", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-acid: #ccff00;
+  --color-acid-soft: #d9ff4d;
+  --color-violet-glow: #a78bfa;
+  --color-void: #060609;
+}
+
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(167, 139, 250, 0.28) transparent;
+  }
+
+  *::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: rgba(167, 139, 250, 0.24);
+    border-radius: 9999px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: rgba(204, 255, 0, 0.45);
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #060609;
+    color: #f4f4f5;
+    overflow: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  /* Custom Void + Acid Lime Range Slider */
+  input[type="range"].studio-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 3px;
+    border-radius: 9999px;
+    background: linear-gradient(90deg, rgba(204, 255, 0, 0.45), rgba(167, 139, 250, 0.35));
+    outline: none;
+  }
+  input[type="range"].studio-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    border-radius: 9999px;
+    background: #ccff00;
+    border: 2px solid #060609;
+    box-shadow: 0 0 12px rgba(204, 255, 0, 0.65);
+    cursor: pointer;
+    transition: transform 0.14s ease;
+  }
+  input[type="range"].studio-slider::-webkit-slider-thumb:hover {
+    transform: scale(1.18);
+  }
+  input[type="range"].studio-slider::-moz-range-thumb {
+    width: 13px;
+    height: 13px;
+    border-radius: 9999px;
+    background: #ccff00;
+    border: 2px solid #060609;
+    box-shadow: 0 0 12px rgba(204, 255, 0, 0.65);
+    cursor: pointer;
+  }
+}
+
+/* Ultra-clean editorial frosted glass panels */
+.glass-panel {
+  background: rgba(11, 11, 16, 0.74);
+  backdrop-filter: blur(24px) saturate(140%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.glass-pill {
+  background: rgba(11, 11, 16, 0.76);
+  backdrop-filter: blur(20px) saturate(135%);
+  -webkit-backdrop-filter: blur(20px) saturate(135%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    0 12px 34px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}

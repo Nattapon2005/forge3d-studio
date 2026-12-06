@@ -1,0 +1,41 @@
+services:
+  forge3d-studio:
+    build: .
+    container_name: forge3d-studio
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      - HOST=0.0.0.0
+      - PORT=8787
+      - FORGE3D_AUTH_SECRET=${FORGE3D_AUTH_SECRET:-change-me-to-a-long-random-secret}
+      - FORGE3D_WORKER_URL=${FORGE3D_WORKER_URL:-}
+      - FORGE3D_WORKER_API_KEY=${FORGE3D_WORKER_API_KEY:-}
+      - DATABASE_URL=postgres://forge3d:forge3d_pass@postgres:5432/forge3d
+    volumes:
+      - forge3d_storage:/app/storage
+    depends_on:
+      - postgres
+      - redis
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: forge3d-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=forge3d
+      - POSTGRES_PASSWORD=forge3d_pass
+      - POSTGRES_DB=forge3d
+    volumes:
+      - forge3d_pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+
+  redis:
+    image: redis:7-alpine
+    container_name: forge3d-redis
+    restart: unless-stopped
+
+volumes:
+  forge3d_storage:
+  forge3d_pgdata:
+

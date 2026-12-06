@@ -1,0 +1,35 @@
+{
+  "name": "forge3d-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "All-in-One Open-Source AI 3D Studio combining the best of Tripo3D, Meshy, Rodin, Hunyuan3D, TRELLIS & Blender Bridge",
+  "scripts": {
+    "dev": "concurrently -n WEB,API -c cyan,magenta \"npm run dev:web\" \"npm run dev:api\"",
+    "dev:web": "vite --host 127.0.0.1 --port 5173",
+    "dev:api": "node server/index.mjs",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1 --port 4173"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "lucide-react": "^0.487.0",
+    "multer": "^2.0.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "three": "^0.176.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/three": "^0.176.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "concurrently": "^9.1.2",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.3"
+  }
+}
+
