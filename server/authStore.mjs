@@ -13,6 +13,196 @@ export class TeamStore {
     this.dbPath = dbPath;
     this.secret = secret;
     this.pool = pool;
+    this.otpMap = new Map(); // email -> { hash, salt, expiresAt, cooldownUntil, attempts }
+  }
+
+  _serializeUser(u) {
+    return {
+      id: u.id,
+      username: u.username,
+      email: u.email,
+      avatarUrl: u.avatarUrl || u.avatar_url || null,
+      emailVerified: Boolean(u.emailVerified ?? u.email_verified ?? false),
+      provider: u.googleId || u.google_id ? 'google' : u.passwordHash || u.password_hash ? 'password' : 'otp',
+    };
+  }
+
+  createEmailOtp(email) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('กรุณากรอกอีเมลให้ถูกต้อง');
+    }
+    const now = Date.now();
+    const prev = this.otpMap.get(cleanEmail);
+    if (prev && prev.cooldownUntil > now) {
+      const waitSec = Math.ceil((prev.cooldownUntil - now) / 1000);
+      throw new Error(`กรุณารอ ${waitSec} วินาทีก่อนขอรหัส OTP ใหม่`);
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const salt = crypto.randomBytes(12).toString('hex');
+    const hash = crypto.createHash('sha256').update(`${salt}:${code}`).digest('hex');
+    this.otpMap.set(cleanEmail, {
+      hash,
+      salt,
+      expiresAt: now + 5 * 60 * 1000,
+      cooldownUntil: now + 30 * 1000,
+      attempts: 0,
+    });
+    return { email: cleanEmail, code, expiresMinutes: 5 };
+  }
+
+  verifyEmailOtp(email, code) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanCode = String(code || '').replace(/\D/g, '').trim();
+    const entry = this.otpMap.get(cleanEmail);
+    if (!entry) throw new Error('ยังไม่ได้ขอรหัส OTP หรือรหัสหมดอายุแล้ว กรุณากดขอรหัสใหม่');
+    if (Date.now() > entry.expiresAt) {
+      this.otpMap.delete(cleanEmail);
+      throw new Error('รหัส OTP หมดอายุแล้ว กรุณากดขอรหัสใหม่');
+    }
+    entry.attempts += 1;
+    if (entry.attempts > 5) {
+      this.otpMap.delete(cleanEmail);
+      throw new Error('กรอกรหัสผิดเกิน 5 ครั้ง กรุณากดขอรหัส OTP ใหม่');
+    }
+    const candidate = crypto.createHash('sha256').update(`${entry.salt}:${cleanCode}`).digest('hex');
+    const match = crypto.timingSafeEqual(Buffer.from(entry.hash, 'hex'), Buffer.from(candidate, 'hex'));
+    if (!match) {
+      throw new Error(`รหัส OTP ไม่ถูกต้อง (เหลือโอกาสอีก ${5 - entry.attempts} ครั้ง)`);
+    }
+    this.otpMap.delete(cleanEmail);
+    return cleanEmail;
+  }
+
+  async upsertGoogleUser({ googleId, email, username, avatarUrl = null }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanName = String(username || cleanEmail.split('@')[0] || 'Creator').trim();
+    if (!cleanEmail) throw new Error('Google account missing email address');
+
+    if (this.pool) {
+      const existing = await this.pool.query(
+        `SELECT id, username, email, google_id, avatar_url, email_verified, password_hash
+         FROM users WHERE google_id = $1 OR email = $2 LIMIT 1`,
+        [googleId, cleanEmail],
+      );
+      let userRow = existing.rows[0];
+      if (userRow) {
+        const upd = await this.pool.query(
+          `UPDATE users SET google_id = COALESCE(google_id, $2), avatar_url = COALESCE($3, avatar_url), email_verified = TRUE
+           WHERE id = $1 RETURNING id, username, email, google_id, avatar_url, email_verified, password_hash`,
+          [userRow.id, googleId, avatarUrl],
+        );
+        userRow = upd.rows[0];
+      } else {
+        const userId = `usr_${crypto.randomUUID().slice(0, 8)}`;
+        const ins = await this.pool.query(
+          `INSERT INTO users (id, username, email, google_id, avatar_url, email_verified)
+           VALUES ($1, $2, $3, $4, $5, TRUE)
+           RETURNING id, username, email, google_id, avatar_url, email_verified, password_hash`,
+          [userId, cleanName, cleanEmail, googleId, avatarUrl],
+        );
+        userRow = ins.rows[0];
+        await this.pool.query(
+          `INSERT INTO workspace_members (workspace_id, user_id, role)
+           VALUES ('ws_default', $1, 'member') ON CONFLICT DO NOTHING`,
+          [userId],
+        );
+      }
+      const user = this._serializeUser(userRow);
+      const token = this.signToken({ userId: user.id, username: user.username, email: user.email });
+      return { token, user, workspaces: await this._pgUserWorkspaces(user.id) };
+    }
+
+    const db = await this._read();
+    let user = db.users.find((u) => (googleId && u.googleId === googleId) || u.email === cleanEmail);
+    if (user) {
+      user.googleId = user.googleId || googleId;
+      user.avatarUrl = avatarUrl || user.avatarUrl || null;
+      user.emailVerified = true;
+    } else {
+      user = {
+        id: `usr_${crypto.randomUUID().slice(0, 8)}`,
+        username: cleanName,
+        email: cleanEmail,
+        passwordHash: null,
+        googleId,
+        avatarUrl,
+        emailVerified: true,
+        createdAt: new Date().toISOString(),
+      };
+      db.users.push(user);
+      const defWs = db.workspaces.find((w) => w.id === 'ws_default');
+      if (defWs && !defWs.memberIds.includes(user.id)) defWs.memberIds.push(user.id);
+    }
+    await this._write(db);
+    const outUser = this._serializeUser(user);
+    const token = this.signToken({ userId: outUser.id, username: outUser.username, email: outUser.email });
+    return { token, user: outUser, workspaces: this._userWorkspaces(db, outUser.id) };
+  }
+
+  async upsertOtpUser({ email, username }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const fallbackName = String(username || '').trim() || cleanEmail.split('@')[0] || 'Creator';
+
+    if (this.pool) {
+      const existing = await this.pool.query(
+        `SELECT id, username, email, google_id, avatar_url, email_verified, password_hash
+         FROM users WHERE email = $1 LIMIT 1`,
+        [cleanEmail],
+      );
+      let userRow = existing.rows[0];
+      if (userRow) {
+        const upd = await this.pool.query(
+          `UPDATE users SET email_verified = TRUE WHERE id = $1
+           RETURNING id, username, email, google_id, avatar_url, email_verified, password_hash`,
+          [userRow.id],
+        );
+        userRow = upd.rows[0];
+      } else {
+        const userId = `usr_${crypto.randomUUID().slice(0, 8)}`;
+        const ins = await this.pool.query(
+          `INSERT INTO users (id, username, email, email_verified)
+           VALUES ($1, $2, $3, TRUE)
+           RETURNING id, username, email, google_id, avatar_url, email_verified, password_hash`,
+          [userId, fallbackName, cleanEmail],
+        );
+        userRow = ins.rows[0];
+        await this.pool.query(
+          `INSERT INTO workspace_members (workspace_id, user_id, role)
+           VALUES ('ws_default', $1, 'member') ON CONFLICT DO NOTHING`,
+          [userId],
+        );
+      }
+      const user = this._serializeUser(userRow);
+      const token = this.signToken({ userId: user.id, username: user.username, email: user.email });
+      return { token, user, workspaces: await this._pgUserWorkspaces(user.id) };
+    }
+
+    const db = await this._read();
+    let user = db.users.find((u) => u.email === cleanEmail);
+    if (user) {
+      user.emailVerified = true;
+      if (username && username.trim()) user.username = username.trim();
+    } else {
+      user = {
+        id: `usr_${crypto.randomUUID().slice(0, 8)}`,
+        username: fallbackName,
+        email: cleanEmail,
+        passwordHash: null,
+        googleId: null,
+        avatarUrl: null,
+        emailVerified: true,
+        createdAt: new Date().toISOString(),
+      };
+      db.users.push(user);
+      const defWs = db.workspaces.find((w) => w.id === 'ws_default');
+      if (defWs && !defWs.memberIds.includes(user.id)) defWs.memberIds.push(user.id);
+    }
+    await this._write(db);
+    const outUser = this._serializeUser(user);
+    const token = this.signToken({ userId: outUser.id, username: outUser.username, email: outUser.email });
+    return { token, user: outUser, workspaces: this._userWorkspaces(db, outUser.id) };
   }
 
   async _read() {
@@ -206,11 +396,14 @@ export class TeamStore {
       if (!decoded) {
         return { user: null, workspaces: await this._pgUserWorkspaces(null) };
       }
-      const res = await this.pool.query(`SELECT id, username, email FROM users WHERE id = $1 LIMIT 1`, [decoded.userId]);
+      const res = await this.pool.query(
+        `SELECT id, username, email, google_id, avatar_url, email_verified, password_hash FROM users WHERE id = $1 LIMIT 1`,
+        [decoded.userId],
+      );
       const user = res.rows[0];
       if (!user) return { user: null, workspaces: await this._pgUserWorkspaces(null) };
       return {
-        user: { id: user.id, username: user.username, email: user.email },
+        user: this._serializeUser(user),
         workspaces: await this._pgUserWorkspaces(user.id),
       };
     }
@@ -222,7 +415,7 @@ export class TeamStore {
     const user = db.users.find((u) => u.id === decoded.userId);
     if (!user) return { user: null, workspaces: db.workspaces.filter((w) => w.id === 'ws_default') };
     return {
-      user: { id: user.id, username: user.username, email: user.email },
+      user: this._serializeUser(user),
       workspaces: this._userWorkspaces(db, user.id),
     };
   }

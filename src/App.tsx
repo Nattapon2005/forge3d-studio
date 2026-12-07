@@ -218,8 +218,16 @@ export default function App() {
   const [slotPreviews, setSlotPreviews] = useState<(string | null)[]>([null, null, null, null]);
   const [synthBusy, setSynthBusy] = useState(false);
 
-  // Team & Workspace state
-  const [token, setToken] = useState(() => localStorage.getItem('forge3d_token') || '');
+  // Team & Workspace state (supports Google OAuth redirect token!)
+  const [token, setToken] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const oauthTok = params.get('auth_token');
+    if (oauthTok) {
+      localStorage.setItem('forge3d_token', oauthTok);
+      return oauthTok;
+    }
+    return localStorage.getItem('forge3d_token') || '';
+  });
   const [user, setUser] = useState<TeamUser | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceInfo[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState('ws_default');
@@ -296,7 +304,19 @@ export default function App() {
   };
 
   useEffect(() => {
-    const headers = makeAuthHeader();
+    const params = new URLSearchParams(window.location.search);
+    const oauthTok = params.get('auth_token');
+    const oauthErr = params.get('auth_error');
+    if (oauthTok || oauthErr) {
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.hash || '#studio'}`);
+      if (oauthErr) {
+        notify('err', oauthErr);
+      } else if (oauthTok) {
+        notify('ok', 'เข้าสู่ระบบด้วยบัญชี Google สำเร็จแล้ว!');
+      }
+    }
+
+    const headers = makeAuthHeader(oauthTok || token);
     Promise.all([
       fetch('/api/engines').then((r) => r.json()),
       fetch('/api/config').then((r) => r.json()),

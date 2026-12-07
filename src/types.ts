@@ -52,6 +52,9 @@ export interface TeamUser {
   id: string;
   username: string;
   email: string;
+  avatarUrl?: string | null;
+  emailVerified?: boolean;
+  provider?: 'google' | 'otp' | 'password';
 }
 
 export interface WorkspaceInfo {

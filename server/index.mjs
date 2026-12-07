@@ -19,6 +19,7 @@ import { StorageAdapter } from './storageAdapter.mjs';
 import { BillingStore, ACTION_COSTS } from './billingStore.mjs';
 import { AssetStore } from './assetStore.mjs';
 import { loadDotEnv, initDatabase } from './pgClient.mjs';
+import { EmailService } from './emailService.mjs';
 import { repaintGlbLocal, REPAINT_PRESETS } from './glbRepainter.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -42,7 +43,10 @@ const { pool: dbPool, driverName: dbDriver } = await initDatabase(ROOT_DIR);
 const teamStore = new TeamStore(TEAM_DB, undefined, dbPool);
 const billingStore = new BillingStore(BILLING_DB, dbPool);
 const assetStore = new AssetStore(ASSETS_DB, dbPool);
+const emailService = new EmailService();
 const storageAdapter = new StorageAdapter({ localDir: MODELS_DIR, publicPrefix: '/storage/models' });
+
+const oauthStateStore = new Map(); // state -> expiresAt
 
 const DEFAULT_CONFIG = {
   workerMode: 'demo',
@@ -203,8 +207,140 @@ app.post('/api/billing/confirm', async (req, res) => {
 });
 
 // ==========================================================
-// 3. TEAM AUTH, WORKSPACES & PUBLIC SHARE LINKS
+// 3. TEAM AUTH (GOOGLE OAUTH + EMAIL OTP + PASSWORD), WORKSPACES & SHARE LINKS
 // ==========================================================
+function getGoogleOAuthConfig(req) {
+  const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
+  const apiPublic = (process.env.API_PUBLIC_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+  const appPublic = (process.env.APP_URL || 'http://127.0.0.1:5173').replace(/\/+$/, '');
+  return {
+    enabled: Boolean(clientId && clientSecret),
+    clientId,
+    clientSecret,
+    redirectUri: `${apiPublic}/api/auth/google/callback`,
+    appPublic,
+  };
+}
+
+app.get('/api/auth/providers', (req, res) => {
+  const g = getGoogleOAuthConfig(req);
+  res.json({
+    ok: true,
+    googleEnabled: g.enabled,
+    googleCallbackUrl: g.redirectUri,
+    smtpEnabled: emailService.isConfigured,
+  });
+});
+
+app.post('/api/auth/otp/request', async (req, res) => {
+  try {
+    const { email } = req.body || {};
+    const otp = teamStore.createEmailOtp(email);
+    const sent = await emailService.sendOtpEmail({
+      to: otp.email,
+      code: otp.code,
+      expiresMinutes: otp.expiresMinutes,
+    });
+    res.json({
+      ok: true,
+      email: otp.email,
+      expiresMinutes: otp.expiresMinutes,
+      mode: sent.mode,
+      devCode: sent.devCode,
+      message:
+        sent.mode === 'smtp'
+          ? `ส่งรหัส OTP 6 หลักไปที่ ${otp.email} แล้ว กรุณาตรวจสอบอีเมล`
+          : `โหมดทดสอบ (ยังไม่ได้ตั้งค่า SMTP): ใช้รหัส OTP ${sent.devCode} เพื่อยืนยันได้ทันที`,
+    });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+app.post('/api/auth/otp/verify', async (req, res) => {
+  try {
+    const { email, code, username } = req.body || {};
+    const verifiedEmail = teamStore.verifyEmailOtp(email, code);
+    const data = await teamStore.upsertOtpUser({ email: verifiedEmail, username });
+    res.json({ ok: true, ...data });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: e.message });
+  }
+});
+
+app.get('/api/auth/google', (req, res) => {
+  const g = getGoogleOAuthConfig(req);
+  if (!g.enabled) {
+    return res.redirect(
+      `${g.appPublic}/?auth_error=${encodeURIComponent('ยังไม่ได้ตั้งค่า GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET ในไฟล์ .env')}#studio`,
+    );
+  }
+  const state = crypto.randomBytes(20).toString('hex');
+  oauthStateStore.set(state, Date.now() + 10 * 60 * 1000);
+  const params = new URLSearchParams({
+    client_id: g.clientId,
+    redirect_uri: g.redirectUri,
+    response_type: 'code',
+    scope: 'openid email profile',
+    access_type: 'online',
+    prompt: 'select_account',
+    state,
+  });
+  res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+});
+
+app.get('/api/auth/google/callback', async (req, res) => {
+  const g = getGoogleOAuthConfig(req);
+  const { code, state, error } = req.query;
+
+  if (error) {
+    return res.redirect(`${g.appPublic}/?auth_error=${encodeURIComponent(`Google Sign-In ถูกยกเลิก (${error})`)}#studio`);
+  }
+  const exp = oauthStateStore.get(String(state || ''));
+  oauthStateStore.delete(String(state || ''));
+  if (!code || !exp || Date.now() > exp) {
+    return res.redirect(`${g.appPublic}/?auth_error=${encodeURIComponent('Google OAuth state หมดอายุ กรุณาลองใหม่')}#studio`);
+  }
+
+  try {
+    const tokenResp = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code: String(code),
+        client_id: g.clientId,
+        client_secret: g.clientSecret,
+        redirect_uri: g.redirectUri,
+        grant_type: 'authorization_code',
+      }),
+    });
+    const tokenJson = await tokenResp.json();
+    if (!tokenResp.ok || !tokenJson.access_token) {
+      throw new Error(tokenJson.error_description || 'Failed to exchange Google OAuth code');
+    }
+
+    const userResp = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+    });
+    const profile = await userResp.json();
+    if (!userResp.ok || !profile.email) {
+      throw new Error('Failed to fetch Google user profile');
+    }
+
+    const authData = await teamStore.upsertGoogleUser({
+      googleId: profile.sub,
+      email: profile.email,
+      username: profile.name || profile.given_name || profile.email.split('@')[0],
+      avatarUrl: profile.picture || null,
+    });
+
+    res.redirect(`${g.appPublic}/?auth_token=${encodeURIComponent(authData.token)}#studio`);
+  } catch (e) {
+    res.redirect(`${g.appPublic}/?auth_error=${encodeURIComponent(e.message || 'Google Sign-In failed')}#studio`);
+  }
+});
+
 app.post('/api/auth/register', async (req, res) => {
   try {
     const data = await teamStore.register(req.body || {});
