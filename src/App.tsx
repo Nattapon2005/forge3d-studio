@@ -35,6 +35,7 @@ import {
   Home,
   Dices,
   Type,
+  LogIn,
 } from 'lucide-react';
 import { Viewport3D, type Viewport3DHandle } from './components/Viewport3D';
 import { LandingPage } from './components/LandingPage';
@@ -767,8 +768,48 @@ export default function App() {
     export: { title: 'Export & Bridge', subtitle: 'Free Formats, Share & Blender Rig' },
   };
 
+  const teamModalEl = teamModalOpen ? (
+    <TeamModal
+      user={user}
+      workspaces={workspaces}
+      activeWorkspaceId={activeWorkspaceId}
+      token={token}
+      onAuthSuccess={(newToken, newUser, newWorkspaces) => {
+        localStorage.setItem('forge3d_token', newToken);
+        setToken(newToken);
+        setUser(newUser);
+        setWorkspaces(newWorkspaces);
+        refreshWallet(newToken);
+      }}
+      onLogout={() => {
+        localStorage.removeItem('forge3d_token');
+        setToken('');
+        setUser(null);
+        setActiveWorkspaceId('ws_default');
+        loadWorkspaceAssets('ws_default');
+        refreshWallet('');
+      }}
+      onWorkspaceChange={(ws) => {
+        setWorkspaces((prev) => (prev.some((w) => w.id === ws.id) ? prev : [...prev, ws]));
+        setActiveWorkspaceId(ws.id);
+        loadWorkspaceAssets(ws.id);
+      }}
+      onClose={() => setTeamModalOpen(false)}
+    />
+  ) : null;
+
   if (pageView === 'landing') {
-    return <LandingPage onEnterStudio={() => navigateView('studio')} assets={assets} />;
+    return (
+      <>
+        <LandingPage
+          onEnterStudio={() => navigateView('studio')}
+          onOpenAuth={() => setTeamModalOpen(true)}
+          user={user}
+          assets={assets}
+        />
+        {teamModalEl}
+      </>
+    );
   }
 
   return (
@@ -813,50 +854,36 @@ export default function App() {
           LAYER 1: FLOATING TOP BAR ISLANDS (Spline / Linear style)
       ============================================================ */}
       <header className="pointer-events-none absolute top-3 inset-x-3 z-20 flex items-center justify-between gap-3">
-        {/* Top-Left Brand + Workspace + Active Asset Island */}
-        <div className="pointer-events-auto glass-pill rounded-2xl px-2 py-1.5 flex items-center gap-1.5 max-w-[58vw]">
+        {/* Top-Left Brand + Showcase + Active Asset Island */}
+        <div className="pointer-events-auto glass-pill rounded-full px-2 py-1.5 flex items-center gap-1.5 max-w-[48vw]">
           <button
             onClick={() => navigateView('landing')}
-            className="flex items-center gap-2 pl-1 pr-2 py-0.5 rounded-xl hover:bg-white/[0.07] transition cursor-pointer"
+            className="flex items-center gap-2 pl-1 pr-2 py-0.5 rounded-full hover:bg-white/[0.08] transition cursor-pointer"
             title="กลับหน้าแรก (3D Particle Showcase)"
           >
             <div className="w-7 h-7 rounded-full bg-[#CCFF00] text-zinc-950 flex items-center justify-center shadow-[0_0_18px_rgba(204,255,0,0.4)] shrink-0">
               <Box className="w-3.5 h-3.5 stroke-[2.5]" />
             </div>
             <div className="hidden sm:flex items-baseline gap-1.5">
-              <span className="font-display font-bold tracking-tight text-[13px] text-white">FORGE3D</span>
-              <span className="text-[10px] font-mono text-violet-300">v4</span>
+              <span className="font-display font-bold tracking-tight text-[13px] text-white">Forge3D</span>
             </div>
           </button>
 
           <button
             onClick={() => navigateView('landing')}
-            className="flex items-center gap-1 rounded-xl px-2 py-1.5 text-[11px] font-medium text-zinc-400 hover:bg-white/[0.07] hover:text-white transition cursor-pointer"
+            className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-white/[0.08] hover:text-white transition cursor-pointer"
             title="Back to Showcase Home"
           >
             <Home className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Showcase</span>
-          </button>
-
-          <div className="h-4 w-px bg-white/10" />
-
-          <button
-            onClick={() => setTeamModalOpen(true)}
-            className="flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/[0.07] hover:text-white transition cursor-pointer"
-            title="Switch Team Workspace & Account"
-          >
-            <Users className="w-3.5 h-3.5 text-zinc-400" />
-            <span className="truncate max-w-[140px]">{activeWs?.name || 'Default Studio'}</span>
-            {user && <span className="hidden md:inline text-[10px] text-zinc-400">· {user.username}</span>}
-            <ChevronDown className="w-3 h-3 text-zinc-500" />
+            <span className="hidden lg:inline">Home</span>
           </button>
 
           {activeAsset && (
             <>
-              <div className="hidden md:block h-4 w-px bg-white/10" />
+              <div className="hidden md:block h-4 w-px bg-white/12" />
               <div className="hidden md:flex items-center gap-2 px-2 py-1 text-xs min-w-0">
-                <span className="truncate max-w-[180px] font-medium text-zinc-200">{activeAsset.name}</span>
-                <span className="shrink-0 rounded-md bg-white/[0.06] border border-white/[0.08] px-1.5 py-0.5 text-[10px] font-mono text-zinc-400">
+                <span className="truncate max-w-[160px] font-medium text-zinc-100">{activeAsset.name}</span>
+                <span className="shrink-0 rounded-full bg-white/[0.07] border border-white/[0.1] px-2 py-0.5 text-[10px] font-mono text-zinc-300">
                   {activeAsset.engine}
                 </span>
               </div>
@@ -864,15 +891,15 @@ export default function App() {
           )}
         </div>
 
-        {/* Top-Right Actions Island */}
-        <div className="pointer-events-auto glass-pill rounded-2xl px-1.5 py-1.5 flex items-center gap-1">
+        {/* Top-Right Balanced Actions + Login/Account Menu */}
+        <div className="pointer-events-auto glass-pill rounded-full px-1.5 py-1.5 flex items-center gap-1">
           <button
             onClick={() => glbImportRef.current?.click()}
-            className="flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-white/[0.07] hover:text-white transition cursor-pointer"
+            className="flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-white/[0.08] hover:text-white transition cursor-pointer"
             title="Import .GLB / .GLTF file"
           >
             <Upload className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Import</span>
+            <span className="hidden xl:inline">Import</span>
           </button>
           <input
             ref={glbImportRef}
@@ -888,18 +915,18 @@ export default function App() {
           <button
             onClick={() => handleShareAsset(activeAsset)}
             disabled={!activeAsset}
-            className="flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-white/[0.07] hover:text-white disabled:opacity-35 transition cursor-pointer"
+            className="flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-white/[0.08] hover:text-white disabled:opacity-35 transition cursor-pointer"
             title="Copy Public 3D Share Link"
           >
             <Share2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Share</span>
+            <span className="hidden xl:inline">Share</span>
           </button>
 
-          <div className="h-4 w-px bg-white/10 mx-0.5" />
+          <div className="h-4 w-px bg-white/12 mx-0.5" />
 
           <button
             onClick={() => setBillingOpen(true)}
-            className="flex items-center gap-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition cursor-pointer"
+            className="flex items-center gap-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] px-2.5 py-1.5 text-xs font-medium text-zinc-100 transition cursor-pointer"
             title="Credits Wallet & PromptPay / Stripe Top-Up"
           >
             <Coins className="w-3.5 h-3.5 text-[#CCFF00]" />
@@ -908,21 +935,51 @@ export default function App() {
 
           <button
             onClick={() => setSettingsOpen(true)}
-            className="flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-white/[0.07] hover:text-white transition cursor-pointer"
+            className="flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-white/[0.08] hover:text-white transition cursor-pointer"
             title="GPU Worker & Blender Bridge Settings"
           >
             <span className={`w-2 h-2 rounded-full ${workerBadge.dot}`} />
             <span className="hidden lg:inline text-[11px] font-medium">{workerBadge.label}</span>
           </button>
 
-          <div className="h-4 w-px bg-white/10 mx-0.5" />
+          <div className="h-4 w-px bg-white/12 mx-0.5" />
+
+          {/* Top-Right Login / Account & Workspace Menu */}
+          <button
+            onClick={() => setTeamModalOpen(true)}
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+              user
+                ? 'bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-white'
+                : 'bg-[#CCFF00] hover:bg-[#D9FF4D] text-zinc-950'
+            }`}
+            title="Account Login & Team Workspaces"
+          >
+            {user ? (
+              <>
+                {user.avatarUrl ? (
+                  <img src={user.avatarUrl} alt={user.username} className="w-4 h-4 rounded-full object-cover" />
+                ) : (
+                  <span className="w-4 h-4 rounded-full bg-[#CCFF00]/25 text-[#CCFF00] text-[10px] font-bold flex items-center justify-center">
+                    {user.username.slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <span className="max-w-[95px] truncate">{user.username}</span>
+                <ChevronDown className="w-3 h-3 text-zinc-400" />
+              </>
+            ) : (
+              <>
+                <LogIn className="w-3.5 h-3.5" />
+                <span>Sign in</span>
+              </>
+            )}
+          </button>
 
           <button
             onClick={() => setRightDrawerOpen((v) => !v)}
-            className={`rounded-xl p-1.5 transition cursor-pointer ${
+            className={`rounded-full p-1.5 transition cursor-pointer ${
               rightDrawerOpen
-                ? 'bg-[#CCFF00] text-zinc-950'
-                : 'text-zinc-400 hover:bg-white/[0.07] hover:text-white'
+                ? 'bg-white/[0.15] text-white'
+                : 'text-zinc-400 hover:bg-white/[0.08] hover:text-white'
             }`}
             title={rightDrawerOpen ? 'Hide Assets Panel' : 'Show Assets Panel'}
           >
@@ -2084,35 +2141,7 @@ export default function App() {
         <SettingsModal config={config} onSave={handleSaveConfig} onClose={() => setSettingsOpen(false)} />
       )}
 
-      {teamModalOpen && (
-        <TeamModal
-          user={user}
-          workspaces={workspaces}
-          activeWorkspaceId={activeWorkspaceId}
-          token={token}
-          onAuthSuccess={(newToken, newUser, newWorkspaces) => {
-            localStorage.setItem('forge3d_token', newToken);
-            setToken(newToken);
-            setUser(newUser);
-            setWorkspaces(newWorkspaces);
-            refreshWallet(newToken);
-          }}
-          onLogout={() => {
-            localStorage.removeItem('forge3d_token');
-            setToken('');
-            setUser(null);
-            setActiveWorkspaceId('ws_default');
-            loadWorkspaceAssets('ws_default');
-            refreshWallet('');
-          }}
-          onWorkspaceChange={(ws) => {
-            setWorkspaces((prev) => (prev.some((w) => w.id === ws.id) ? prev : [...prev, ws]));
-            setActiveWorkspaceId(ws.id);
-            loadWorkspaceAssets(ws.id);
-          }}
-          onClose={() => setTeamModalOpen(false)}
-        />
-      )}
+      {teamModalEl}
 
       {billingOpen && (
         <BillingModal

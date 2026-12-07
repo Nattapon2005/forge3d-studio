@@ -57,25 +57,25 @@ export function SettingsModal({ config, onSave, onClose }: SettingsModalProps) {
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-2xl glass-panel overflow-hidden"
+        className="w-full max-w-lg rounded-[28px] glass-modal overflow-hidden"
       >
-        <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4">
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-white/[0.06] border border-white/[0.08] flex items-center justify-center">
-              <Server className="w-4 h-4 text-zinc-200" />
+            <div className="w-8 h-8 rounded-xl bg-white/[0.08] border border-white/[0.1] flex items-center justify-center">
+              <Server className="w-4 h-4 text-zinc-100" />
             </div>
             <div>
-              <h2 className="font-semibold text-sm text-white">Studio Engine &amp; Bridge Settings</h2>
-              <p className="text-[11px] text-zinc-500">Configure Remote GPU Worker and local Blender Bridge</p>
+              <h2 className="font-display font-semibold text-sm text-white">Studio Engine &amp; Bridge Settings</h2>
+              <p className="text-[11px] text-zinc-400">Configure Remote GPU Worker and local Blender Bridge</p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-white/[0.07] hover:text-white transition cursor-pointer"
+            className="w-8 h-8 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-zinc-300 hover:text-white flex items-center justify-center transition cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -196,7 +196,7 @@ export function SettingsModal({ config, onSave, onClose }: SettingsModalProps) {
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] bg-black/30 px-5 py-3">
+        <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] bg-white/[0.02] px-6 py-3.5">
           <button
             onClick={handleTestConnections}
             disabled={testing}

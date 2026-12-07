@@ -14,13 +14,16 @@ import {
   Share2,
   Upload,
   Eye,
+  LogIn,
 } from 'lucide-react';
 import { ParticleScene } from './ParticleScene';
 import { PARTICLE_SHAPES, type ParticleShapeId } from '../lib/particleShapes';
-import type { StudioAsset } from '../types';
+import type { StudioAsset, TeamUser } from '../types';
 
 interface LandingPageProps {
   onEnterStudio: () => void;
+  onOpenAuth: () => void;
+  user: TeamUser | null;
   assets: StudioAsset[];
 }
 
@@ -33,7 +36,7 @@ const CHAPTERS = [
 
 const DENSITY_OPTIONS = [25000, 60000, 120000] as const;
 
-export function LandingPage({ onEnterStudio, assets }: LandingPageProps) {
+export function LandingPage({ onEnterStudio, onOpenAuth, user, assets }: LandingPageProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollProgressRef = useRef<number>(0);
   const glbInputRef = useRef<HTMLInputElement | null>(null);
@@ -178,43 +181,69 @@ export function LandingPage({ onEnterStudio, assets }: LandingPageProps) {
       {/* Soft ambient gradient depth */}
       <div className="pointer-events-none fixed inset-0 z-[1] bg-[radial-gradient(ellipse_at_top_right,rgba(139,92,246,0.12),transparent_55%),radial-gradient(ellipse_at_bottom_left,rgba(204,255,0,0.05),transparent_50%)]" />
 
-      {/* Clean Minimal Top Navbar */}
+      {/* Clean Balanced Top Navbar: Brand Left · Nav Center · Login + Studio Right */}
       <header className="fixed top-5 inset-x-5 sm:inset-x-10 z-30 flex items-center justify-between gap-4 pointer-events-none">
-        <div className="pointer-events-auto flex items-center gap-6">
+        {/* Left: Brand */}
+        <button
+          onClick={() => scrollToChapter(0)}
+          className="pointer-events-auto flex items-center gap-2.5 cursor-pointer group"
+        >
+          <div className="w-8 h-8 rounded-xl bg-[#CCFF00] text-zinc-950 flex items-center justify-center shadow-[0_0_20px_rgba(204,255,0,0.3)] transition group-hover:scale-105">
+            <Box className="w-4 h-4 stroke-[2.5]" />
+          </div>
+          <span className="font-display font-bold tracking-tight text-[15px] text-white">Forge3D</span>
+        </button>
+
+        {/* Center: Translucent Nav Pill */}
+        <nav className="pointer-events-auto hidden md:flex items-center gap-1 glass-pill rounded-full px-1.5 py-1 absolute left-1/2 -translate-x-1/2">
+          {CHAPTERS.map((ch, idx) => (
+            <button
+              key={ch.id}
+              onClick={() => scrollToChapter(idx)}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                activeChapter === idx
+                  ? 'bg-white/[0.14] text-white'
+                  : 'text-zinc-300/80 hover:text-white hover:bg-white/[0.06]'
+              }`}
+            >
+              {ch.label}
+            </button>
+          ))}
+        </nav>
+
+        {/* Right: Login / Account + Launch Studio */}
+        <div className="pointer-events-auto flex items-center gap-2">
           <button
-            onClick={() => scrollToChapter(0)}
-            className="flex items-center gap-2.5 cursor-pointer group"
+            onClick={onOpenAuth}
+            className="flex items-center gap-2 glass-pill hover:bg-white/[0.12] rounded-full px-3.5 py-2 text-xs font-medium text-zinc-100 transition cursor-pointer"
           >
-            <div className="w-8 h-8 rounded-xl bg-[#CCFF00] text-zinc-950 flex items-center justify-center transition group-hover:scale-105">
-              <Box className="w-4 h-4 stroke-[2.5]" />
-            </div>
-            <span className="font-display font-bold tracking-tight text-[15px] text-white">Forge3D</span>
+            {user ? (
+              <>
+                {user.avatarUrl ? (
+                  <img src={user.avatarUrl} alt={user.username} className="w-4 h-4 rounded-full object-cover" />
+                ) : (
+                  <span className="w-4 h-4 rounded-full bg-[#CCFF00]/25 text-[#CCFF00] text-[10px] font-bold flex items-center justify-center">
+                    {user.username.slice(0, 1).toUpperCase()}
+                  </span>
+                )}
+                <span className="max-w-[100px] truncate">{user.username}</span>
+              </>
+            ) : (
+              <>
+                <LogIn className="w-3.5 h-3.5 text-zinc-300" />
+                <span>Sign in</span>
+              </>
+            )}
           </button>
 
-          <nav className="hidden md:flex items-center gap-1 glass-pill rounded-full px-1.5 py-1">
-            {CHAPTERS.map((ch, idx) => (
-              <button
-                key={ch.id}
-                onClick={() => scrollToChapter(idx)}
-                className={`rounded-full px-3.5 py-1 text-xs font-medium transition cursor-pointer ${
-                  activeChapter === idx
-                    ? 'bg-white/[0.12] text-white'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                {ch.label}
-              </button>
-            ))}
-          </nav>
+          <button
+            onClick={onEnterStudio}
+            className="group flex items-center gap-1.5 rounded-full bg-[#CCFF00] hover:bg-[#D9FF4D] px-4 py-2 text-xs font-bold text-zinc-950 shadow-[0_0_24px_rgba(204,255,0,0.28)] transition cursor-pointer"
+          >
+            <span>Get started</span>
+            <ArrowUpRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+          </button>
         </div>
-
-        <button
-          onClick={onEnterStudio}
-          className="pointer-events-auto group flex items-center gap-1.5 rounded-full bg-[#CCFF00] hover:bg-[#D9FF4D] px-4 py-2 text-xs font-bold text-zinc-950 transition cursor-pointer"
-        >
-          <span>Launch Studio</span>
-          <ArrowUpRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
-        </button>
       </header>
 
       {/* Smooth-Scroll Content */}

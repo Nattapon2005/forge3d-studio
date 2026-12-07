@@ -127,25 +127,25 @@ export function BillingModal({ token, onBalanceChange, onClose }: BillingModalPr
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-2xl glass-panel overflow-hidden"
+        className="w-full max-w-xl rounded-[28px] glass-modal overflow-hidden"
       >
-        <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4">
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-white/[0.06] border border-white/[0.08] flex items-center justify-center">
+            <div className="w-8 h-8 rounded-xl bg-white/[0.08] border border-white/[0.1] flex items-center justify-center">
               <Coins className="w-4 h-4 text-[#CCFF00]" />
             </div>
             <div>
-              <h2 className="font-semibold text-sm text-white">Credits &amp; Top-Up</h2>
+              <h2 className="font-display font-semibold text-sm text-white">Credits &amp; Top-Up</h2>
               <p className="text-[11px] text-[#CCFF00]/85">Export .GLB / .OBJ / .STL / .FBX ฟรี 0 เครดิตตลอดชีพ</p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="rounded-lg p-1.5 text-zinc-500 hover:bg-white/[0.07] hover:text-white transition cursor-pointer"
+            className="w-8 h-8 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-zinc-300 hover:text-white flex items-center justify-center transition cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>

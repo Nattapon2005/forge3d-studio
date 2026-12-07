@@ -61,17 +61,17 @@ export function ShareView({ shareId }: ShareViewProps) {
       </div>
 
       {/* Floating Top Header Islands */}
-      <header className="pointer-events-none absolute top-3 inset-x-3 z-20 flex items-center justify-between gap-3">
-        <div className="pointer-events-auto glass-pill rounded-2xl px-2 py-1.5 flex items-center gap-2.5">
+      <header className="pointer-events-none absolute top-3.5 inset-x-4 z-20 flex items-center justify-between gap-3">
+        <div className="pointer-events-auto glass-pill rounded-full px-2 py-1.5 flex items-center gap-2.5">
           <a
             href="/"
-            className="rounded-xl p-1.5 text-zinc-400 hover:bg-white/[0.07] hover:text-white transition"
+            className="w-8 h-8 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-zinc-300 hover:text-white flex items-center justify-center transition"
             title="Back to Forge3D Studio"
           >
             <ArrowLeft className="w-4 h-4" />
           </a>
-          <div className="pr-2">
-            <div className="font-semibold text-xs text-white">{asset?.name || 'Loading Shared 3D Model…'}</div>
+          <div className="pr-3">
+            <div className="font-display font-semibold text-xs text-white">{asset?.name || 'Loading Shared 3D Model…'}</div>
             <div className="text-[10px] font-mono text-zinc-400">
               Forge3D Share · {views} views · {stats.triangles.toLocaleString()} tris
             </div>
@@ -79,18 +79,18 @@ export function ShareView({ shareId }: ShareViewProps) {
         </div>
 
         {asset && (
-          <div className="pointer-events-auto glass-pill rounded-2xl px-1.5 py-1.5 flex items-center gap-1.5">
+          <div className="pointer-events-auto glass-pill rounded-full px-1.5 py-1.5 flex items-center gap-1.5">
             <a
               href={`/api/assets/${asset.id}/download`}
-              className="flex items-center gap-1.5 rounded-xl bg-[#CCFF00] hover:bg-[#D9FF4D] px-3 py-1.5 text-xs font-bold text-zinc-950 transition"
+              className="flex items-center gap-1.5 rounded-full bg-[#CCFF00] hover:bg-[#D9FF4D] px-3.5 py-1.5 text-xs font-bold text-zinc-950 transition"
             >
               <Download className="w-3.5 h-3.5" /> Download .GLB ฟรี
             </a>
             <a
               href={`/api/assets/${asset.id}/download/stl`}
-              className="flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.09] px-3 py-1.5 text-xs font-medium text-zinc-200 transition"
+              className="flex items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.05] hover:bg-white/[0.12] px-3.5 py-1.5 text-xs font-medium text-zinc-100 transition"
             >
-              <Download className="w-3.5 h-3.5 text-zinc-400" /> .STL
+              <Download className="w-3.5 h-3.5 text-zinc-300" /> .STL
             </a>
           </div>
         )}
