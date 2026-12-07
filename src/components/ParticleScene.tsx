@@ -1,7 +1,14 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { getParticleShapeCloud, type ParticleShapeId } from '../lib/particleShapes';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  getParticleShapeCloud,
+  sampleObject3DParticles,
+  type ParticleCloud,
+  type ParticleShapeId,
+} from '../lib/particleShapes';
 
 interface ParticleSceneProps {
   shapeId: ParticleShapeId;
@@ -14,6 +21,10 @@ interface ParticleSceneProps {
   reconstructNonce: number;
   /** Enable interactive drag-to-orbit on canvas */
   interactiveOrbit: boolean;
+  /** Optional real .GLB model URL for UV-sampled Particle-to-Solid PBR Reveal */
+  customGlbUrl?: string | null;
+  /** Cross-fade assembled particles into solid HDRI-lit PBR .GLB mesh */
+  revealSolidPbr?: boolean;
 }
 
 const VERTEX_SHADER = /* glsl */ `
@@ -27,6 +38,7 @@ const VERTEX_SHADER = /* glsl */ `
   uniform float uMorph;
   uniform float uAssembly;
   uniform float uPointScale;
+  uniform float uOpacity;
   uniform vec2 uMouse;
 
   varying vec3 vColor;
@@ -95,7 +107,7 @@ const VERTEX_SHADER = /* glsl */ `
     float shimmer = 0.88 + 0.22 * sin(uTime * 2.8 + aRandom.x * 30.0);
     vec3 energyFlare = mix(vec3(0.80, 1.0, 0.12), vec3(0.66, 0.55, 0.98), aRandom.y) * (flightArc * 0.36 + (1.0 - a) * 0.24);
     vColor = baseCol * shimmer + energyFlare;
-    vAlpha = (0.55 + 0.45 * a) * (0.72 + 0.28 * aRandom.y);
+    vAlpha = uOpacity * (0.55 + 0.45 * a) * (0.72 + 0.28 * aRandom.y);
   }
 `;
 
@@ -125,21 +137,27 @@ export function ParticleScene({
   assemblyTarget,
   reconstructNonce,
   interactiveOrbit,
+  customGlbUrl = null,
+  revealSolidPbr = true,
 }: ParticleSceneProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const currentShapeRef = useRef<ParticleShapeId>(shapeId);
   const assemblyTargetRef = useRef<number>(assemblyTarget);
   const interactiveRef = useRef<boolean>(interactiveOrbit);
+  const revealSolidRef = useRef<boolean>(revealSolidPbr);
 
-  // Refs to trigger morph / reconstruct from React props without recreating WebGL context
+  // Refs to trigger morph / reconstruct / real GLB load without recreating WebGL context
   const apiRef = useRef<{
     morphTo: (nextId: ParticleShapeId) => void;
+    morphToCloud: (cloud: ParticleCloud) => void;
+    loadCustomGlb: (url: string | null) => void;
     triggerReconstruct: () => void;
     setOrbitEnabled: (enabled: boolean) => void;
   } | null>(null);
 
   assemblyTargetRef.current = assemblyTarget;
   interactiveRef.current = interactiveOrbit;
+  revealSolidRef.current = revealSolidPbr;
 
   useEffect(() => {
     const container = mountRef.current;
@@ -164,7 +182,37 @@ export function ParticleScene({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.setClearColor(0x060609, 1);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.08;
     container.appendChild(renderer.domElement);
+
+    // HDRI Studio Reflection Environment for photorealistic .GLB Solid PBR Reveal
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    const roomEnv = new RoomEnvironment();
+    const envRT = pmrem.fromScene(roomEnv, 0.04);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.95;
+    roomEnv.dispose();
+
+    // 3-Point Editorial Lighting for solid .GLB reveal
+    scene.add(new THREE.HemisphereLight(0xede9fe, 0x101016, 0.75));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
+    keyLight.position.set(2.8, 3.8, 3.2);
+    scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0xa78bfa, 1.45);
+    rimLight.position.set(-2.5, 2.2, -3.2);
+    scene.add(rimLight);
+    const acidFill = new THREE.DirectionalLight(0xd9f99d, 0.65);
+    acidFill.position.set(2.2, -1.2, 2.0);
+    scene.add(acidFill);
+
+    // Container group for optional real .GLB mesh (synced with points transform!)
+    const solidGroup = new THREE.Group();
+    solidGroup.visible = false;
+    scene.add(solidGroup);
+    let hasSolidGlb = false;
+    let activeGlbReqId = 0;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -221,6 +269,7 @@ export function ParticleScene({
       uMorph: { value: 1 },
       uAssembly: { value: 0.0 }, // Start from cosmic particles -> smoothly reconstruct on load!
       uPointScale: { value: 13.5 * dpr * densityFactor },
+      uOpacity: { value: 1.0 },
       uMouse: { value: new THREE.Vector2(99, 99) },
     };
 
@@ -276,9 +325,7 @@ export function ParticleScene({
     let currentAssembly = 0.0; // auto-assembles 0 -> 1 over first ~2.2s
     let reconstructingWave = true;
 
-    const morphTo = (nextId: ParticleShapeId) => {
-      if (nextId === currentShapeRef.current) return;
-      // Bake current visual target into "from" buffers
+    const morphToCloud = (nextCloud: ParticleCloud) => {
       const prevArr = posAttr.array as Float32Array;
       const curTgt = tgtAttr.array as Float32Array;
       const prevCol = fColAttr.array as Float32Array;
@@ -292,14 +339,70 @@ export function ParticleScene({
       posAttr.needsUpdate = true;
       fColAttr.needsUpdate = true;
 
-      const nextCloud = getParticleShapeCloud(nextId, particleCount);
       curTgt.set(nextCloud.positions);
       curTgtCol.set(nextCloud.colors);
       tgtAttr.needsUpdate = true;
       tColAttr.needsUpdate = true;
 
-      currentShapeRef.current = nextId;
       morphProgress = 0;
+    };
+
+    const morphTo = (nextId: ParticleShapeId) => {
+      if (nextId === currentShapeRef.current && !hasSolidGlb) return;
+      currentShapeRef.current = nextId;
+      morphToCloud(getParticleShapeCloud(nextId, particleCount));
+    };
+
+    const clearSolidGlb = () => {
+      while (solidGroup.children.length > 0) {
+        const child = solidGroup.children[0];
+        solidGroup.remove(child);
+      }
+      solidGroup.visible = false;
+      hasSolidGlb = false;
+    };
+
+    const loadCustomGlb = (url: string | null) => {
+      activeGlbReqId += 1;
+      const myReq = activeGlbReqId;
+      clearSolidGlb();
+
+      if (!url) {
+        morphToCloud(getParticleShapeCloud(currentShapeRef.current, particleCount));
+        return;
+      }
+
+      const loader = new GLTFLoader();
+      loader.load(
+        url,
+        (gltf) => {
+          if (myReq !== activeGlbReqId) return;
+          const root = gltf.scene;
+          const box = new THREE.Box3().setFromObject(root);
+          const sz = new THREE.Vector3();
+          box.getSize(sz);
+          const maxDim = Math.max(sz.x, sz.y, sz.z, 0.001);
+          root.scale.setScalar(2.35 / maxDim);
+
+          const box2 = new THREE.Box3().setFromObject(root);
+          const center2 = new THREE.Vector3();
+          box2.getCenter(center2);
+          root.position.set(-center2.x, -center2.y, -center2.z);
+
+          // Sample UV-textured surface particles BEFORE moving solidGroup
+          const sampled = sampleObject3DParticles(root, particleCount);
+
+          solidGroup.add(root);
+          hasSolidGlb = true;
+          morphToCloud(sampled);
+          currentAssembly = 0.0;
+          reconstructingWave = true;
+        },
+        undefined,
+        (err) => {
+          console.error('Landing GLB load error:', err);
+        },
+      );
     };
 
     const triggerReconstruct = () => {
@@ -309,6 +412,8 @@ export function ParticleScene({
 
     apiRef.current = {
       morphTo,
+      morphToCloud,
+      loadCustomGlb,
       triggerReconstruct,
       setOrbitEnabled: (enabled) => {
         controls.enabled = enabled;
@@ -419,6 +524,20 @@ export function ParticleScene({
       stars.rotation.y = elapsed * 0.025 + sp * 0.4;
       floorRing.rotation.z = elapsed * 0.18;
 
+      // Sync real .GLB solid mesh & perform smooth Particle-to-Solid PBR Crossfade!
+      if (hasSolidGlb && revealSolidRef.current) {
+        solidGroup.position.copy(points.position);
+        solidGroup.rotation.copy(points.rotation);
+        const ready = Math.min(currentAssembly, morphProgress);
+        const showSolid = ready > 0.78;
+        solidGroup.visible = showSolid;
+        const fadeOut = ready > 0.80 ? Math.max(0.08, 1.0 - (ready - 0.80) / 0.18) : 1.0;
+        uniforms.uOpacity.value = fadeOut;
+      } else {
+        solidGroup.visible = false;
+        uniforms.uOpacity.value = 1.0;
+      }
+
       if (!interactiveRef.current) {
         desiredCamPos.set(mouseSmooth.x * 0.32, camY + mouseSmooth.y * 0.18, camZ);
         camera.position.lerp(desiredCamPos, Math.min(1, dt * 3.8));
@@ -437,6 +556,9 @@ export function ParticleScene({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('resize', onResize);
       controls.dispose();
+      clearSolidGlb();
+      envRT.dispose();
+      pmrem.dispose();
       geometry.dispose();
       material.dispose();
       starGeo.dispose();
@@ -452,8 +574,14 @@ export function ParticleScene({
   }, [particleCount]);
 
   useEffect(() => {
-    apiRef.current?.morphTo(shapeId);
-  }, [shapeId]);
+    if (!customGlbUrl) {
+      apiRef.current?.morphTo(shapeId);
+    }
+  }, [shapeId, customGlbUrl]);
+
+  useEffect(() => {
+    apiRef.current?.loadCustomGlb(customGlbUrl);
+  }, [customGlbUrl, particleCount]);
 
   useEffect(() => {
     if (reconstructNonce > 0) {

@@ -97,5 +97,24 @@ export class StorageAdapter {
 
     return { localPath, publicUrl: `${this.publicPrefix}/${filename}`, driver: 'local-disk' };
   }
+
+  async deleteObject(filename) {
+    const localPath = path.join(this.localDir, filename);
+    await fs.unlink(localPath).catch(() => {});
+
+    if (this.isCloudEnabled) {
+      try {
+        const { url, headers } = this.buildSigV4Headers({
+          method: 'DELETE',
+          keyPath: filename,
+          contentType: 'application/octet-stream',
+          bodyBuffer: Buffer.alloc(0),
+        });
+        await fetch(url, { method: 'DELETE', headers });
+      } catch (e) {
+        console.warn(`R2/S3 deleteObject(${filename}) warning:`, e.message);
+      }
+    }
+  }
 }
 

@@ -3,9 +3,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 /**
- * Forge3D Studio — SaaS Credits, Thai PromptPay EMVCo QR Generator & Stripe Billing Store
+ * Forge3D Studio — Dual-Mode SaaS Credits, Thai PromptPay EMVCo QR & Stripe Billing Store
+ * Supports PostgreSQL (atomic credit transactions via db/schema.sql) when DATABASE_URL is configured,
+ * with automatic fallback to local JSON in storage/billing_db.json.
  * Note: Exporting .GLB / .OBJ / .STL / .FBX is ALWAYS 0 credits (100% Free Forever!).
- * Credits apply optionally for cloud GPU generation or AI Texture Re-Painting in SaaS mode.
  */
 
 export const CREDIT_PACKAGES = [
@@ -38,10 +39,6 @@ function tlv(tag, val) {
   return `${tag}${String(s.length).padStart(2, '0')}${s}`;
 }
 
-/**
- * Generates an official Thailand PromptPay EMVCo QR payload string (Bot/Bank standard).
- * targetId: 10-digit Thai mobile number (e.g. "0812345678") or 13-digit National/Tax ID.
- */
 export function generatePromptPayPayload(targetId, amountThb) {
   const digits = String(targetId || '0800000000').replace(/\D/g, '');
   let accField;
@@ -54,10 +51,10 @@ export function generatePromptPayPayload(targetId, amountThb) {
 
   const merchantInfo = tlv('00', 'A000000677010111') + accField;
   const parts = [
-    tlv('00', '01'), // Payload Format Indicator
-    tlv('01', '12'), // Dynamic QR with exact amount
+    tlv('00', '01'),
+    tlv('01', '12'),
     tlv('29', merchantInfo),
-    tlv('53', '764'), // THB Currency (ISO 4217)
+    tlv('53', '764'),
     tlv('54', Number(amountThb).toFixed(2)),
     tlv('58', 'TH'),
   ];
@@ -66,8 +63,9 @@ export function generatePromptPayPayload(targetId, amountThb) {
 }
 
 export class BillingStore {
-  constructor(dbPath) {
+  constructor(dbPath, pool = null) {
     this.dbPath = dbPath;
+    this.pool = pool;
     this.promptPayId = process.env.PROMPTPAY_ID || '0812345678';
     this.stripeKey = process.env.STRIPE_SECRET_KEY || '';
     this.sandboxMode = process.env.BILLING_SANDBOX !== 'false';
@@ -88,12 +86,52 @@ export class BillingStore {
     await fs.writeFile(this.dbPath, JSON.stringify(data, null, 2), 'utf8');
   }
 
+  async _ensurePgWallet(ownerKey) {
+    const inserted = await this.pool.query(
+      `INSERT INTO credit_wallets (owner_key, balance) VALUES ($1, 100)
+       ON CONFLICT (owner_key) DO NOTHING
+       RETURNING owner_key`,
+      [ownerKey],
+    );
+    if (inserted.rowCount > 0) {
+      await this.pool.query(
+        `INSERT INTO credit_ledger (id, owner_key, delta, reason)
+         VALUES ($1, $2, 100, 'Welcome Bonus Credits')`,
+        [`tx_${crypto.randomUUID().slice(0, 8)}`, ownerKey],
+      );
+    }
+  }
+
   async getWallet(ownerKey = 'guest') {
+    if (this.pool) {
+      await this._ensurePgWallet(ownerKey);
+      const wRes = await this.pool.query(`SELECT balance FROM credit_wallets WHERE owner_key = $1`, [ownerKey]);
+      const lRes = await this.pool.query(
+        `SELECT id, owner_key, delta, reason, created_at FROM credit_ledger
+         WHERE owner_key = $1 ORDER BY created_at DESC LIMIT 20`,
+        [ownerKey],
+      );
+      return {
+        balance: Number(wRes.rows[0]?.balance ?? 100),
+        transactions: lRes.rows.map((r) => ({
+          id: r.id,
+          ownerKey: r.owner_key,
+          delta: Number(r.delta),
+          reason: r.reason,
+          createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
+        })),
+        packages: CREDIT_PACKAGES,
+        costs: ACTION_COSTS,
+        sandboxMode: this.sandboxMode,
+        stripeEnabled: Boolean(this.stripeKey),
+      };
+    }
+
     const db = await this._read();
     if (!db.wallets[ownerKey]) {
       db.wallets[ownerKey] = {
         ownerKey,
-        balance: 100, // 100 Free Welcome Credits!
+        balance: 100,
         updatedAt: new Date().toISOString(),
       };
       db.ledger.unshift({
@@ -118,6 +156,27 @@ export class BillingStore {
 
   async chargeCredits(ownerKey, amount, reason) {
     if (amount <= 0) return { ok: true, charged: 0 };
+
+    if (this.pool) {
+      await this._ensurePgWallet(ownerKey);
+      const upd = await this.pool.query(
+        `UPDATE credit_wallets SET balance = balance - $2, updated_at = NOW()
+         WHERE owner_key = $1 AND balance >= $2
+         RETURNING balance`,
+        [ownerKey, amount],
+      );
+      if (upd.rowCount === 0) {
+        const cur = await this.pool.query(`SELECT balance FROM credit_wallets WHERE owner_key = $1`, [ownerKey]);
+        const bal = Number(cur.rows[0]?.balance ?? 0);
+        return { ok: false, error: `เครดิตไม่พอ (ต้องการ ${amount} cr, คงเหลือ ${bal} cr)` };
+      }
+      await this.pool.query(
+        `INSERT INTO credit_ledger (id, owner_key, delta, reason) VALUES ($1, $2, $3, $4)`,
+        [`tx_${crypto.randomUUID().slice(0, 8)}`, ownerKey, -amount, reason],
+      );
+      return { ok: true, charged: amount, balance: Number(upd.rows[0].balance) };
+    }
+
     const db = await this._read();
     if (!db.wallets[ownerKey]) {
       db.wallets[ownerKey] = { ownerKey, balance: 100, updatedAt: new Date().toISOString() };
@@ -142,7 +201,6 @@ export class BillingStore {
     const pkg = CREDIT_PACKAGES.find((p) => p.id === packageId);
     if (!pkg) throw new Error('Invalid credit package');
 
-    const db = await this._read();
     const order = {
       id: `ord_${crypto.randomUUID().slice(0, 8)}`,
       ownerKey,
@@ -155,15 +213,95 @@ export class BillingStore {
       promptPayPayload: method === 'promptpay' ? generatePromptPayPayload(this.promptPayId, pkg.priceThb) : null,
       createdAt: new Date().toISOString(),
     };
+
+    if (this.pool) {
+      await this._ensurePgWallet(ownerKey);
+      await this.pool.query(
+        `INSERT INTO credit_orders (id, owner_key, package_id, price_thb, credits, method, status, promptpay_payload, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)`,
+        [order.id, ownerKey, pkg.id, pkg.priceThb, pkg.credits, method, order.promptPayPayload, order.createdAt],
+      );
+      return order;
+    }
+
+    const db = await this._read();
     db.orders.unshift(order);
     await this._write(db);
     return order;
   }
 
-  async confirmOrder(orderId) {
+  async confirmOrder(orderId, { ownerKey = null, allowProduction = false } = {}) {
+    if (!this.sandboxMode && !allowProduction) {
+      const err = new Error('Sandbox confirmation is disabled in production (requires verified payment webhook)');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (this.pool) {
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        const res = await client.query(`SELECT * FROM credit_orders WHERE id = $1 FOR UPDATE`, [orderId]);
+        const row = res.rows[0];
+        if (!row) throw new Error('Order not found');
+        if (ownerKey && row.owner_key !== ownerKey) {
+          const err = new Error('Order does not belong to this account');
+          err.statusCode = 403;
+          throw err;
+        }
+        const pkg = CREDIT_PACKAGES.find((p) => p.id === row.package_id);
+        const orderObj = {
+          id: row.id,
+          ownerKey: row.owner_key,
+          packageId: row.package_id,
+          packageName: pkg?.name || row.package_id,
+          priceThb: Number(row.price_thb),
+          credits: Number(row.credits),
+          method: row.method,
+          status: 'paid',
+          promptPayPayload: row.promptpay_payload,
+          createdAt: row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
+        };
+
+        if (row.status === 'paid') {
+          const w = await client.query(`SELECT balance FROM credit_wallets WHERE owner_key = $1`, [row.owner_key]);
+          await client.query('COMMIT');
+          return { order: orderObj, balance: Number(w.rows[0]?.balance ?? 0) };
+        }
+
+        await client.query(`UPDATE credit_orders SET status = 'paid', paid_at = NOW() WHERE id = $1`, [orderId]);
+        const upd = await client.query(
+          `UPDATE credit_wallets SET balance = balance + $2, updated_at = NOW()
+           WHERE owner_key = $1 RETURNING balance`,
+          [row.owner_key, Number(row.credits)],
+        );
+        await client.query(
+          `INSERT INTO credit_ledger (id, owner_key, delta, reason) VALUES ($1, $2, $3, $4)`,
+          [
+            `tx_${crypto.randomUUID().slice(0, 8)}`,
+            row.owner_key,
+            Number(row.credits),
+            `Top-up ${orderObj.packageName} (${orderObj.method.toUpperCase()} ${orderObj.priceThb}฿)`,
+          ],
+        );
+        await client.query('COMMIT');
+        return { order: orderObj, balance: Number(upd.rows[0]?.balance ?? 0) };
+      } catch (e) {
+        await client.query('ROLLBACK');
+        throw e;
+      } finally {
+        client.release();
+      }
+    }
+
     const db = await this._read();
     const order = db.orders.find((o) => o.id === orderId);
     if (!order) throw new Error('Order not found');
+    if (ownerKey && order.ownerKey !== ownerKey) {
+      const err = new Error('Order does not belong to this account');
+      err.statusCode = 403;
+      throw err;
+    }
     if (order.status === 'paid') return { order, balance: db.wallets[order.ownerKey]?.balance ?? 0 };
 
     order.status = 'paid';
@@ -186,4 +324,3 @@ export class BillingStore {
     return { order, balance: db.wallets[order.ownerKey].balance };
   }
 }
-

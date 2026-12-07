@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import { X, Coins, QrCode, CreditCard, CheckCircle2, Copy } from 'lucide-react';
 
 interface CreditPackage {
@@ -40,8 +41,32 @@ export function BillingModal({ token, onBalanceChange, onClose }: BillingModalPr
   const [selectedPkg, setSelectedPkg] = useState('creator');
   const [method, setMethod] = useState<'promptpay' | 'stripe'>('promptpay');
   const [activeOrder, setActiveOrder] = useState<TopUpOrder | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeOrder?.promptPayPayload) {
+      setQrDataUrl(null);
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(activeOrder.promptPayPayload, {
+      width: 240,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#09090b', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOrder?.promptPayPayload]);
 
   const authHeaders: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
 
@@ -222,19 +247,37 @@ export function BillingModal({ token, onBalanceChange, onClose }: BillingModalPr
               </div>
 
               {activeOrder.promptPayPayload && (
-                <div className="space-y-1.5">
-                  <div className="text-[11px] text-zinc-400">
-                    Official Thailand PromptPay EMVCo QR Payload (CRC16 Verified):
-                  </div>
-                  <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.03] p-2.5 font-mono text-[10px] text-zinc-200 break-all">
-                    <span className="flex-1">{activeOrder.promptPayPayload}</span>
-                    <button
-                      onClick={() => navigator.clipboard?.writeText(activeOrder.promptPayPayload!)}
-                      className="shrink-0 rounded-lg bg-white/[0.08] p-1.5 text-zinc-300 hover:text-white cursor-pointer"
-                      title="Copy EMVCo QR Payload"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </button>
+                <div className="space-y-3">
+                  {qrDataUrl && (
+                    <div className="flex flex-col items-center gap-2 rounded-2xl bg-white p-4 text-zinc-950 shadow-lg">
+                      <div className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-[#113566] uppercase">
+                        <QrCode className="w-3.5 h-3.5" />
+                        <span>Thai QR Payment · PromptPay</span>
+                      </div>
+                      <img
+                        src={qrDataUrl}
+                        alt="PromptPay QR Code"
+                        className="w-44 h-44 rounded-lg border border-zinc-200"
+                      />
+                      <div className="text-center">
+                        <div className="text-sm font-bold text-zinc-950">฿{activeOrder.priceThb.toLocaleString()}.00</div>
+                        <div className="text-[10px] text-zinc-500">สแกนด้วยแอปธนาคารใดก็ได้ (EMVCo CRC16)</div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <div className="text-[10px] text-zinc-500">EMVCo QR Payload String:</div>
+                    <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.03] p-2 font-mono text-[10px] text-zinc-300 break-all">
+                      <span className="flex-1">{activeOrder.promptPayPayload}</span>
+                      <button
+                        onClick={() => navigator.clipboard?.writeText(activeOrder.promptPayPayload!)}
+                        className="shrink-0 rounded-lg bg-white/[0.08] p-1.5 text-zinc-300 hover:text-white cursor-pointer"
+                        title="Copy EMVCo QR Payload"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}

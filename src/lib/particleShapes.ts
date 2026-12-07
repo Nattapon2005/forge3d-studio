@@ -650,7 +650,39 @@ export function getParticleShapeCloud(id: ParticleShapeId, count: number): Parti
 // REAL .GLB / THREE.Object3D SURFACE PARTICLE SAMPLER (Area-Weighted!)
 // Extracts tens of thousands of luminous surface points from ANY 3D model!
 // =========================================================================
-export function sampleObject3DParticles(root: THREE.Object3D, targetCount = 48000): ParticleCloud {
+interface SampledTextureData {
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+  flipY: boolean;
+}
+
+function extractTexturePixels(tex: THREE.Texture | null | undefined): SampledTextureData | null {
+  if (!tex || !tex.image) return null;
+  const img = tex.image as HTMLImageElement | HTMLCanvasElement | ImageBitmap;
+  const srcW = (img as HTMLImageElement).naturalWidth || img.width || 0;
+  const srcH = (img as HTMLImageElement).naturalHeight || img.height || 0;
+  if (!srcW || !srcH) return null;
+
+  try {
+    const maxDim = 256;
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const w = Math.max(1, Math.round(srcW * scale));
+    const h = Math.max(1, Math.round(srcH * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img as CanvasImageSource, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    return { data: imgData.data, width: w, height: h, flipY: tex.flipY };
+  } catch {
+    return null;
+  }
+}
+
+export function sampleObject3DParticles(root: THREE.Object3D, targetCount = 52000): ParticleCloud {
   root.updateMatrixWorld(true);
 
   interface TriRecord {
@@ -663,6 +695,14 @@ export function sampleObject3DParticles(root: THREE.Object3D, targetCount = 4800
     cx: number;
     cy: number;
     cz: number;
+    uA: number;
+    vA: number;
+    uB: number;
+    vB: number;
+    uC: number;
+    vC: number;
+    hasUv: boolean;
+    tex: SampledTextureData | null;
     r: number;
     g: number;
     b: number;
@@ -679,6 +719,7 @@ export function sampleObject3DParticles(root: THREE.Object3D, targetCount = 4800
   const e2 = new THREE.Vector3();
   const cross = new THREE.Vector3();
   const tmpColor = new THREE.Color();
+  const texCache = new Map<string, SampledTextureData | null>();
 
   root.traverse((obj) => {
     if (!(obj as THREE.Mesh).isMesh) return;
@@ -687,18 +728,30 @@ export function sampleObject3DParticles(root: THREE.Object3D, targetCount = 4800
     const pos = geo.attributes.position;
     if (!pos) return;
 
+    const uvAttr = geo.attributes.uv;
     const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
     const stdMat = mat as THREE.MeshStandardMaterial | undefined;
+
+    let sampledTex: SampledTextureData | null = null;
+    if (stdMat?.map) {
+      if (!texCache.has(stdMat.map.uuid)) {
+        texCache.set(stdMat.map.uuid, extractTexturePixels(stdMat.map));
+      }
+      sampledTex = texCache.get(stdMat.map.uuid) ?? null;
+    }
+
     if (stdMat && stdMat.color) {
       tmpColor.copy(stdMat.color);
-      // Lift dark materials slightly so particles always glow vividly in Void + Acid/Violet
-      tmpColor.lerp(new THREE.Color('#c4b5fd'), 0.34);
+      if (!sampledTex) {
+        tmpColor.lerp(new THREE.Color('#c4b5fd'), 0.28);
+      }
     } else {
       tmpColor.set('#c4b5fd');
     }
 
     const index = geo.index;
     const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+    const hasUv = Boolean(uvAttr && sampledTex);
 
     for (let t = 0; t < triCount; t++) {
       const i0 = index ? index.getX(t * 3) : t * 3;
@@ -725,6 +778,14 @@ export function sampleObject3DParticles(root: THREE.Object3D, targetCount = 4800
         cx: vC.x,
         cy: vC.y,
         cz: vC.z,
+        uA: hasUv ? uvAttr.getX(i0) : 0,
+        vA: hasUv ? uvAttr.getY(i0) : 0,
+        uB: hasUv ? uvAttr.getX(i1) : 0,
+        vB: hasUv ? uvAttr.getY(i1) : 0,
+        uC: hasUv ? uvAttr.getX(i2) : 0,
+        vC: hasUv ? uvAttr.getY(i2) : 0,
+        hasUv,
+        tex: sampledTex,
         r: tmpColor.r,
         g: tmpColor.g,
         b: tmpColor.b,
@@ -772,10 +833,25 @@ export function sampleObject3DParticles(root: THREE.Object3D, targetCount = 4800
     positions[i3 + 1] = py;
     positions[i3 + 2] = pz;
 
-    const heightGlow = Math.max(0, Math.min(1, py / 1.8));
-    colors[i3] = tri.r * 0.65 + cyanAccent.r * 0.2 + iceAccent.r * 0.15 * heightGlow;
-    colors[i3 + 1] = tri.g * 0.65 + cyanAccent.g * 0.2 + iceAccent.g * 0.15 * heightGlow;
-    colors[i3 + 2] = tri.b * 0.65 + cyanAccent.b * 0.2 + iceAccent.b * 0.15 * heightGlow;
+    if (tri.hasUv && tri.tex) {
+      const u = ((tri.uA * wA + tri.uB * wB + tri.uC * wC) % 1 + 1) % 1;
+      const vRaw = ((tri.vA * wA + tri.vB * wB + tri.vC * wC) % 1 + 1) % 1;
+      const v = tri.tex.flipY ? 1 - vRaw : vRaw;
+      const tx = Math.min(tri.tex.width - 1, Math.floor(u * tri.tex.width));
+      const ty = Math.min(tri.tex.height - 1, Math.floor(v * tri.tex.height));
+      const idx = (ty * tri.tex.width + tx) * 4;
+      const tr = (tri.tex.data[idx] / 255) * tri.r;
+      const tg = (tri.tex.data[idx + 1] / 255) * tri.g;
+      const tb = (tri.tex.data[idx + 2] / 255) * tri.b;
+      colors[i3] = Math.min(1, tr * 0.92 + 0.08);
+      colors[i3 + 1] = Math.min(1, tg * 0.92 + 0.08);
+      colors[i3 + 2] = Math.min(1, tb * 0.92 + 0.10);
+    } else {
+      const heightGlow = Math.max(0, Math.min(1, py / 1.8));
+      colors[i3] = tri.r * 0.7 + cyanAccent.r * 0.18 + iceAccent.r * 0.12 * heightGlow;
+      colors[i3 + 1] = tri.g * 0.7 + cyanAccent.g * 0.18 + iceAccent.g * 0.12 * heightGlow;
+      colors[i3 + 2] = tri.b * 0.7 + cyanAccent.b * 0.18 + iceAccent.b * 0.12 * heightGlow;
+    }
   }
 
   return { positions, colors };

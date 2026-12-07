@@ -17,10 +17,14 @@ import { convertGlbToStlBuffer } from './exportConverter.mjs';
 import { TeamStore } from './authStore.mjs';
 import { StorageAdapter } from './storageAdapter.mjs';
 import { BillingStore, ACTION_COSTS } from './billingStore.mjs';
+import { AssetStore } from './assetStore.mjs';
+import { loadDotEnv, initDatabase } from './pgClient.mjs';
 import { repaintGlbLocal, REPAINT_PRESETS } from './glbRepainter.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
+loadDotEnv(ROOT_DIR);
+
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const STORAGE_DIR = path.join(ROOT_DIR, 'storage');
 const UPLOADS_DIR = path.join(STORAGE_DIR, 'uploads');
@@ -33,8 +37,11 @@ const BILLING_DB = path.join(STORAGE_DIR, 'billing_db.json');
 await fs.mkdir(UPLOADS_DIR, { recursive: true });
 await fs.mkdir(MODELS_DIR, { recursive: true });
 
-const teamStore = new TeamStore(TEAM_DB);
-const billingStore = new BillingStore(BILLING_DB);
+const { pool: dbPool, driverName: dbDriver } = await initDatabase(ROOT_DIR);
+
+const teamStore = new TeamStore(TEAM_DB, undefined, dbPool);
+const billingStore = new BillingStore(BILLING_DB, dbPool);
+const assetStore = new AssetStore(ASSETS_DB, dbPool);
 const storageAdapter = new StorageAdapter({ localDir: MODELS_DIR, publicPrefix: '/storage/models' });
 
 const DEFAULT_CONFIG = {
@@ -125,7 +132,8 @@ app.get('/api/health', async (_req, res) => {
     workerMode: cfg.workerMode,
     workerConfigured: Boolean(cfg.workerUrl),
     storageDriver: storageAdapter.driverName,
-    databaseConfigured: Boolean(process.env.DATABASE_URL),
+    databaseDriver: dbDriver,
+    databaseConfigured: Boolean(dbPool),
     blenderTarget: `${cfg.blenderHost}:${cfg.blenderPort}`,
     productionStaticReady: existsSync(path.join(DIST_DIR, 'index.html')),
   });
@@ -185,11 +193,12 @@ app.post('/api/billing/topup', async (req, res) => {
 
 app.post('/api/billing/confirm', async (req, res) => {
   try {
+    const { ownerKey } = await resolveOwnerKey(req);
     const { orderId } = req.body || {};
-    const result = await billingStore.confirmOrder(orderId);
+    const result = await billingStore.confirmOrder(orderId, { ownerKey });
     res.json({ ok: true, ...result });
   } catch (e) {
-    res.status(400).json({ ok: false, error: e.message });
+    res.status(e.statusCode || 400).json({ ok: false, error: e.message });
   }
 });
 
@@ -241,8 +250,7 @@ app.post('/api/workspaces/join', async (req, res) => {
 
 app.post('/api/share', async (req, res) => {
   const { assetId } = req.body || {};
-  const assets = await readJson(ASSETS_DB, []);
-  const asset = assets.find((a) => a.id === assetId);
+  const asset = await assetStore.getById(assetId);
   if (!asset) return res.status(404).json({ ok: false, error: 'Asset not found' });
 
   const { username } = await resolveOwnerKey(req);
@@ -253,8 +261,7 @@ app.post('/api/share', async (req, res) => {
 app.get('/api/share/:shareId', async (req, res) => {
   const share = await teamStore.resolveShareLink(req.params.shareId);
   if (!share) return res.status(404).json({ ok: false, error: 'Share link not found' });
-  const assets = await readJson(ASSETS_DB, []);
-  const asset = assets.find((a) => a.id === share.assetId);
+  const asset = await assetStore.getById(share.assetId);
   if (!asset) return res.status(404).json({ ok: false, error: 'Shared asset no longer exists' });
   res.json({ ok: true, share, asset });
 });
@@ -267,6 +274,10 @@ app.get('/api/config', async (_req, res) => {
 });
 
 app.post('/api/config', async (req, res) => {
+  const adminKey = process.env.FORGE3D_ADMIN_KEY || '';
+  if (adminKey && req.headers['x-admin-key'] !== adminKey) {
+    return res.status(403).json({ ok: false, error: 'Admin key required to update server config' });
+  }
   const prev = await readJson(CONFIG_DB, DEFAULT_CONFIG);
   const next = {
     ...prev,
@@ -321,8 +332,7 @@ app.get('/api/repaint/presets', (_req, res) => {
 
 app.post('/api/assets/:id/repaint', async (req, res) => {
   const { ownerKey, username } = await resolveOwnerKey(req);
-  const assets = await readJson(ASSETS_DB, []);
-  const srcAsset = assets.find((a) => a.id === req.params.id);
+  const srcAsset = await assetStore.getById(req.params.id);
   if (!srcAsset) return res.status(404).json({ ok: false, error: 'Source asset not found' });
 
   const { prompt = '', presetId = '' } = req.body || {};
@@ -376,8 +386,7 @@ app.post('/api/assets/:id/repaint', async (req, res) => {
       createdAt: new Date().toISOString(),
     };
 
-    assets.unshift(newAsset);
-    await writeJson(ASSETS_DB, assets);
+    await assetStore.create(newAsset);
     res.json({ ok: true, asset: newAsset, charged: cost });
   } catch (e) {
     res.status(500).json({ ok: false, error: `Re-Paint failed: ${e.message}` });
@@ -388,18 +397,20 @@ app.post('/api/assets/:id/repaint', async (req, res) => {
 // 6. TEAM ASSET LIBRARY + FREE MULTI-FORMAT EXPORT
 // ==========================================================
 app.get('/api/assets', async (req, res) => {
-  const all = await readJson(ASSETS_DB, []);
-  const wsId = req.query.workspaceId;
-  const filtered = wsId ? all.filter((a) => (a.workspaceId || 'ws_default') === wsId) : all;
+  const wsId = req.query.workspaceId ? String(req.query.workspaceId) : null;
+  const filtered = await assetStore.list(wsId);
   res.json({ assets: filtered });
 });
 
 app.delete('/api/assets/:id', async (req, res) => {
-  const assets = await readJson(ASSETS_DB, []);
-  const target = assets.find((a) => a.id === req.params.id);
+  const { username } = await resolveOwnerKey(req);
+  const target = await assetStore.getById(req.params.id);
   if (!target) return res.status(404).json({ error: 'Asset not found' });
-  await writeJson(ASSETS_DB, assets.filter((a) => a.id !== req.params.id));
-  try { await fs.unlink(path.join(MODELS_DIR, target.filename)); } catch {}
+  if (target.createdBy && target.createdBy !== 'Guest' && target.createdBy !== username) {
+    return res.status(403).json({ error: 'Only the creator can delete this asset' });
+  }
+  await assetStore.remove(req.params.id);
+  await storageAdapter.deleteObject(target.filename);
   res.json({ ok: true });
 });
 
@@ -428,23 +439,19 @@ app.post('/api/assets/import', upload.single('model'), async (req, res) => {
     createdAt: new Date().toISOString(),
   };
 
-  const assets = await readJson(ASSETS_DB, []);
-  assets.unshift(asset);
-  await writeJson(ASSETS_DB, assets);
+  await assetStore.create(asset);
   res.json({ ok: true, asset });
 });
 
 app.get('/api/assets/:id/download', async (req, res) => {
-  const assets = await readJson(ASSETS_DB, []);
-  const asset = assets.find((a) => a.id === req.params.id);
+  const asset = await assetStore.getById(req.params.id);
   if (!asset) return res.status(404).json({ error: 'Asset not found' });
   const cleanName = `${asset.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.glb`;
   res.download(path.join(MODELS_DIR, asset.filename), cleanName);
 });
 
 app.get('/api/assets/:id/download/stl', async (req, res) => {
-  const assets = await readJson(ASSETS_DB, []);
-  const asset = assets.find((a) => a.id === req.params.id);
+  const asset = await assetStore.getById(req.params.id);
   if (!asset) return res.status(404).json({ error: 'Asset not found' });
   try {
     const { buffer } = await convertGlbToStlBuffer(path.join(MODELS_DIR, asset.filename));
@@ -459,8 +466,7 @@ app.get('/api/assets/:id/download/stl', async (req, res) => {
 
 app.post('/api/blender/export-fbx', async (req, res) => {
   const { assetId } = req.body || {};
-  const assets = await readJson(ASSETS_DB, []);
-  const asset = assets.find((a) => a.id === assetId);
+  const asset = await assetStore.getById(assetId);
   if (!asset) return res.status(404).json({ ok: false, message: 'Asset not found' });
 
   const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
@@ -622,9 +628,7 @@ async function runGenerationJob(job, viewPaths) {
     createdAt: new Date().toISOString(),
   };
 
-  const assets = await readJson(ASSETS_DB, []);
-  assets.unshift(asset);
-  await writeJson(ASSETS_DB, assets);
+  await assetStore.create(asset);
 
   job.asset = asset;
   job.progress = 100;
@@ -645,8 +649,7 @@ app.post('/api/blender/send', async (req, res) => {
     autoRig = false,
   } = req.body || {};
 
-  const assets = await readJson(ASSETS_DB, []);
-  const asset = assets.find((a) => a.id === assetId);
+  const asset = await assetStore.getById(assetId);
   if (!asset) return res.status(404).json({ ok: false, message: 'Asset not found' });
 
   const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
@@ -664,8 +667,7 @@ app.post('/api/blender/send', async (req, res) => {
 });
 
 app.get('/api/blender/script/:id', async (req, res) => {
-  const assets = await readJson(ASSETS_DB, []);
-  const asset = assets.find((a) => a.id === req.params.id);
+  const asset = await assetStore.getById(req.params.id);
   if (!asset) return res.status(404).send('Asset not found');
   const autoRig = req.query.rig === '1';
   const script = buildBlenderImportScript(path.join(MODELS_DIR, asset.filename), {
@@ -692,5 +694,7 @@ if (existsSync(path.join(DIST_DIR, 'index.html'))) {
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '0.0.0.0';
 app.listen(PORT, HOST, () => {
-  console.log(`Forge3D Studio API v4.0 (SaaS + Re-Paint) listening on http://${HOST}:${PORT} [${storageAdapter.driverName}]`);
+  console.log(
+    `Forge3D Studio API v4.0 (SaaS + Re-Paint) listening on http://${HOST}:${PORT} [storage:${storageAdapter.driverName}, db:${dbDriver}]`,
+  );
 });

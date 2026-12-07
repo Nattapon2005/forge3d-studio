@@ -62,7 +62,25 @@ def postprocess_mesh(
             except Exception:
                 pass
 
-    # 3. Normalize height to 1.75m and snap feet cleanly onto Y = 0 (glTF standard Y-up)
+    # 3. Optional X-Axis Symmetry Enforcement (mirror +X half -> -X cleanly)
+    if enforce_symmetry:
+        try:
+            # Center X first so symmetry plane is at X = 0
+            bx = mesh.bounds
+            if bx is not None:
+                mesh.apply_translation([-0.5 * (bx[0][0] + bx[1][0]), 0.0, 0.0])
+            pos_half = mesh.slice_plane(plane_origin=[0.0, 0.0, 0.0], plane_normal=[1.0, 0.0, 0.0], cap=False)
+            if pos_half is not None and len(pos_half.faces) > 16:
+                neg_half = pos_half.copy()
+                neg_half.vertices[:, 0] *= -1.0
+                neg_half.invert()
+                mesh = trimesh.util.concatenate([pos_half, neg_half])
+                mesh.merge_vertices()
+                trimesh.repair.fix_normals(mesh)
+        except Exception:
+            pass
+
+    # 4. Normalize height to 1.75m and snap feet cleanly onto Y = 0 (glTF standard Y-up)
     bounds = mesh.bounds
     if bounds is not None:
         extents = bounds[1] - bounds[0]

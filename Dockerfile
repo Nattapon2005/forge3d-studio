@@ -17,6 +17,7 @@ ENV PORT=8787
 COPY package.json package-lock.json* ./
 RUN npm ci --omit=dev
 COPY server ./server
+COPY db ./db
 COPY --from=builder /app/dist ./dist
 
 RUN mkdir -p /app/storage/uploads /app/storage/models

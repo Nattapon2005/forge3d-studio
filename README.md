@@ -5,7 +5,7 @@
 ## วิธีเริ่มต้นใช้งาน (Windows)
 
 ```powershell
-cd C:\Users\Asus\.gemini\antigravity\scratch\forge3d-studio
+cd D:\indie-projects\forge3d-studio
 npm install
 npm run dev
 ```

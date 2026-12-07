@@ -31,7 +31,7 @@ docker compose up -d --build
 ## วิธีที่ 3: รันตรงบนเครื่อง Windows (ไม่ต้องใช้ Docker)
 
 ```powershell
-cd C:\Users\Asus\.gemini\antigravity\scratch\forge3d-studio
+cd D:\indie-projects\forge3d-studio
 npm run build
 node server/index.mjs
 ```

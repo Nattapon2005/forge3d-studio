@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { sampleObject3DParticles } from '../lib/particleShapes';
 import type { BackdropTheme, CameraPreset, MeshStats, MotionMode, PbrTweaks, ShadingMode } from '../types';
 
@@ -158,7 +159,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       particleUniformsRef.current = null;
     }
 
-    const PARTICLE_COUNT = 52000;
+    const PARTICLE_COUNT = 64000;
     const sampled = sampleObject3DParticles(grp, PARTICLE_COUNT);
     const scatter = new Float32Array(PARTICLE_COUNT * 3);
     const randoms = new Float32Array(PARTICLE_COUNT * 3);
@@ -267,6 +268,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
+    // HDRI Studio Reflection Environment (RoomEnvironment PMREM — zero external HDR download!)
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+    const roomEnv = new RoomEnvironment();
+    const envRT = pmrem.fromScene(roomEnv, 0.04);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.92;
+    roomEnv.dispose();
+
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.055;
@@ -279,10 +289,19 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     // Studio Lighting + Acid Lime & Ultraviolet Editorial Rim
     scene.add(new THREE.HemisphereLight(0xede9fe, 0x121118, 0.88));
 
-    const key = new THREE.DirectionalLight(0xffffff, 2.0);
-    key.position.set(2.5, 4.2, 3.2);
+    const key = new THREE.DirectionalLight(0xffffff, 1.85);
+    key.position.set(2.5, 4.4, 3.2);
     key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024);
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.camera.near = 0.5;
+    key.shadow.camera.far = 14;
+    key.shadow.camera.left = -2.4;
+    key.shadow.camera.right = 2.4;
+    key.shadow.camera.top = 2.6;
+    key.shadow.camera.bottom = -1.6;
+    key.shadow.bias = -0.0004;
+    key.shadow.normalBias = 0.02;
+    key.shadow.radius = 3.5;
     scene.add(key);
 
     const fill = new THREE.DirectionalLight(0xecfccb, 0.85);
@@ -405,6 +424,8 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       cancelAnimationFrame(rafId);
       ro.disconnect();
       controls.dispose();
+      envRT.dispose();
+      pmrem.dispose();
       renderer.dispose();
       if (particlePointsRef.current) {
         particlePointsRef.current.geometry.dispose();

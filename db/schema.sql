@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS workspaces (
   id          TEXT PRIMARY KEY,
   name        TEXT NOT NULL,
   invite_code TEXT NOT NULL UNIQUE,
-  owner_id    TEXT REFERENCES users(id) ON DELETE SET NULL,
+  owner_id    TEXT,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS workspace_members (
 CREATE TABLE IF NOT EXISTS assets (
   id                TEXT PRIMARY KEY,
   workspace_id      TEXT NOT NULL DEFAULT 'ws_default' REFERENCES workspaces(id) ON DELETE CASCADE,
-  created_by        TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_by        TEXT,
   name              TEXT NOT NULL,
   engine            TEXT NOT NULL,
   quality           TEXT NOT NULL,
@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS assets (
 CREATE TABLE IF NOT EXISTS share_links (
   share_id   TEXT PRIMARY KEY,
   asset_id   TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
-  created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+  created_by TEXT,
   views      INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

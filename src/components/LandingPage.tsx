@@ -12,13 +12,16 @@ import {
   Orbit,
   Sliders,
   Share2,
+  Upload,
+  Eye,
 } from 'lucide-react';
 import { ParticleScene } from './ParticleScene';
 import { PARTICLE_SHAPES, type ParticleShapeId } from '../lib/particleShapes';
+import type { StudioAsset } from '../types';
 
 interface LandingPageProps {
   onEnterStudio: () => void;
-  assetCount: number;
+  assets: StudioAsset[];
 }
 
 const CHAPTERS = [
@@ -30,12 +33,15 @@ const CHAPTERS = [
 
 const DENSITY_OPTIONS = [25000, 60000, 120000] as const;
 
-export function LandingPage({ onEnterStudio, assetCount }: LandingPageProps) {
+export function LandingPage({ onEnterStudio, assets }: LandingPageProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollProgressRef = useRef<number>(0);
+  const glbInputRef = useRef<HTMLInputElement | null>(null);
 
   const [activeChapter, setActiveChapter] = useState(0);
   const [manualShape, setManualShape] = useState<ParticleShapeId | null>(null);
+  const [customGlb, setCustomGlb] = useState<{ name: string; url: string; isBlob: boolean } | null>(null);
+  const [revealSolidPbr, setRevealSolidPbr] = useState<boolean>(true);
   const [particleCount, setParticleCount] = useState<number>(60000);
   const [assemblyTarget, setAssemblyTarget] = useState<number>(1.0);
   const [reconstructNonce, setReconstructNonce] = useState<number>(0);
@@ -43,6 +49,22 @@ export function LandingPage({ onEnterStudio, assetCount }: LandingPageProps) {
 
   const activeShape: ParticleShapeId = manualShape ?? CHAPTERS[activeChapter].shape;
   const activeMeta = PARTICLE_SHAPES.find((s) => s.id === activeShape) || PARTICLE_SHAPES[0];
+
+  const handleLoadLocalGlb = (file: File | undefined) => {
+    if (!file) return;
+    if (customGlb?.isBlob) URL.revokeObjectURL(customGlb.url);
+    const blobUrl = URL.createObjectURL(file);
+    setCustomGlb({ name: file.name.replace(/\.[^.]+$/, ''), url: blobUrl, isBlob: true });
+    setAssemblyTarget(1.0);
+    setRevealSolidPbr(true);
+  };
+
+  const selectBuiltInShape = (id: ParticleShapeId) => {
+    if (customGlb?.isBlob) URL.revokeObjectURL(customGlb.url);
+    setCustomGlb(null);
+    setManualShape(id);
+    setAssemblyTarget(1.0);
+  };
 
   // Smooth Wheel Inertia Scroll Engine
   useEffect(() => {
@@ -130,7 +152,7 @@ export function LandingPage({ onEnterStudio, assetCount }: LandingPageProps) {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#060609] text-zinc-100 select-none">
-      {/* GPU 3D Particle Reconstruction Canvas */}
+      {/* GPU 3D Particle Reconstruction Canvas (+ Real .GLB HDRI Solid PBR Reveal) */}
       <ParticleScene
         shapeId={activeShape}
         particleCount={particleCount}
@@ -138,6 +160,19 @@ export function LandingPage({ onEnterStudio, assetCount }: LandingPageProps) {
         assemblyTarget={assemblyTarget}
         reconstructNonce={reconstructNonce}
         interactiveOrbit={interactiveOrbit}
+        customGlbUrl={customGlb?.url ?? null}
+        revealSolidPbr={revealSolidPbr}
+      />
+
+      <input
+        ref={glbInputRef}
+        type="file"
+        accept=".glb,.gltf"
+        className="hidden"
+        onChange={(e) => {
+          handleLoadLocalGlb(e.target.files?.[0]);
+          e.target.value = '';
+        }}
       />
 
       {/* Soft ambient gradient depth */}
@@ -210,14 +245,11 @@ export function LandingPage({ onEnterStudio, assetCount }: LandingPageProps) {
             {/* Clean Quick Morph Pills */}
             <div className="flex flex-wrap items-center gap-1.5">
               {PARTICLE_SHAPES.map((s) => {
-                const isSelected = activeShape === s.id;
+                const isSelected = !customGlb && activeShape === s.id;
                 return (
                   <button
                     key={s.id}
-                    onClick={() => {
-                      setManualShape(s.id);
-                      setAssemblyTarget(1.0);
-                    }}
+                    onClick={() => selectBuiltInShape(s.id)}
                     className={`rounded-full border px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
                       isSelected
                         ? 'border-[#CCFF00]/60 bg-[#CCFF00]/15 text-[#CCFF00]'
@@ -228,6 +260,18 @@ export function LandingPage({ onEnterStudio, assetCount }: LandingPageProps) {
                   </button>
                 );
               })}
+              <button
+                onClick={() => glbInputRef.current?.click()}
+                className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                  customGlb
+                    ? 'border-violet-400 bg-violet-500/20 text-white'
+                    : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:border-white/25 hover:text-white'
+                }`}
+                title="โหลดไฟล์ .GLB จริงเพื่อทำ Particle → Solid PBR Reveal"
+              >
+                <Upload className="w-3 h-3 text-[#CCFF00]" />
+                <span>{customGlb ? customGlb.name : 'Load .GLB'}</span>
+              </button>
             </div>
 
             {/* Primary & Secondary CTAs */}
@@ -266,7 +310,7 @@ export function LandingPage({ onEnterStudio, assetCount }: LandingPageProps) {
               <div className="h-6 w-px bg-white/[0.08]" />
               <div>
                 <div className="text-[11px] text-zinc-500">Workspace</div>
-                <div className="font-display text-base font-semibold text-white mt-0.5">{assetCount} Assets</div>
+                <div className="font-display text-base font-semibold text-white mt-0.5">{assets.length} Assets</div>
               </div>
             </div>
           </div>
@@ -354,10 +398,34 @@ export function LandingPage({ onEnterStudio, assetCount }: LandingPageProps) {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="font-display text-base font-semibold text-white">Interactive Particle Playground</h3>
-                  <p className="text-xs text-zinc-400 mt-0.5">{activeMeta.subtitle}</p>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    {customGlb
+                      ? `Real .GLB Loaded: ${customGlb.name} — UV Texture Particles → HDRI Solid PBR Reveal`
+                      : activeMeta.subtitle}
+                  </p>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    onClick={() => glbInputRef.current?.click()}
+                    className="flex items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.05] hover:bg-white/[0.1] px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#CCFF00]" />
+                    <span>Load .GLB</span>
+                  </button>
+                  {customGlb && (
+                    <button
+                      onClick={() => setRevealSolidPbr((v) => !v)}
+                      className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                        revealSolidPbr
+                          ? 'border-[#CCFF00]/60 bg-[#CCFF00]/15 text-[#CCFF00]'
+                          : 'border-white/10 bg-white/[0.04] text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>{revealSolidPbr ? 'Solid PBR: ON' : 'Particles Only'}</span>
+                    </button>
+                  )}
                   <button
                     onClick={() => setInteractiveOrbit((v) => !v)}
                     className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
@@ -382,14 +450,11 @@ export function LandingPage({ onEnterStudio, assetCount }: LandingPageProps) {
               {/* 4 Sculpture Selector */}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
                 {PARTICLE_SHAPES.map((shape) => {
-                  const selected = activeShape === shape.id;
+                  const selected = !customGlb && activeShape === shape.id;
                   return (
                     <button
                       key={shape.id}
-                      onClick={() => {
-                        setManualShape(shape.id);
-                        setAssemblyTarget(1.0);
-                      }}
+                      onClick={() => selectBuiltInShape(shape.id)}
                       className={`rounded-2xl border px-3.5 py-2.5 text-left transition cursor-pointer ${
                         selected
                           ? 'border-[#CCFF00]/65 bg-[#CCFF00]/10 text-white'
@@ -410,6 +475,34 @@ export function LandingPage({ onEnterStudio, assetCount }: LandingPageProps) {
                   );
                 })}
               </div>
+
+              {/* Workspace Real .GLB Quick Pills (if user has models in Studio) */}
+              {assets.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="text-[11px] text-zinc-500 mr-1">Workspace .GLB:</span>
+                  {assets.slice(0, 5).map((a) => {
+                    const active = customGlb?.url === a.modelUrl;
+                    return (
+                      <button
+                        key={a.id}
+                        onClick={() => {
+                          if (customGlb?.isBlob) URL.revokeObjectURL(customGlb.url);
+                          setCustomGlb({ name: a.name, url: a.modelUrl, isBlob: false });
+                          setAssemblyTarget(1.0);
+                          setRevealSolidPbr(true);
+                        }}
+                        className={`rounded-full border px-3 py-1 text-[11px] font-medium transition cursor-pointer ${
+                          active
+                            ? 'border-[#CCFF00]/60 bg-[#CCFF00]/15 text-[#CCFF00]'
+                            : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:border-white/25 hover:text-white'
+                        }`}
+                      >
+                        {a.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Assembly Slider & Density */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 items-center">

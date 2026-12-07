@@ -310,6 +310,22 @@ export default function App() {
       const resp = await fetch('/api/multiview/synthesize', { method: 'POST', body: form });
       const data = await resp.json();
       if (data.ok && Array.isArray(data.views)) {
+        const viewNames = ['front', 'side', 'back', 'three_quarter'];
+        const convertedFiles: (File | null)[] = [slotFiles[0], null, null, null];
+        await Promise.all(
+          [1, 2, 3].map(async (idx) => {
+            const url = data.views[idx];
+            if (!url) return;
+            try {
+              const vr = await fetch(url);
+              const blob = await vr.blob();
+              convertedFiles[idx] = new File([blob], `mv_${viewNames[idx]}.png`, {
+                type: blob.type || 'image/png',
+              });
+            } catch {}
+          }),
+        );
+        setSlotFiles(convertedFiles);
         setSlotPreviews((prev) => [prev[0] || data.views[0], data.views[1], data.views[2], data.views[3]]);
         notify('ok', data.message || 'สร้างภาพ 4 มุม (Front / Side / Back / 3/4) เรียบร้อย!');
       } else {
@@ -447,7 +463,12 @@ export default function App() {
   };
 
   const handleDeleteAsset = async (id: string) => {
-    await fetch(`/api/assets/${id}`, { method: 'DELETE' });
+    const resp = await fetch(`/api/assets/${id}`, { method: 'DELETE', headers: makeAuthHeader() });
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      notify('err', errData.error || 'ไม่สามารถลบโมเดลนี้ได้');
+      return;
+    }
     setAssets((prev) => {
       const next = prev.filter((a) => a.id !== id);
       if (activeAsset?.id === id) setActiveAsset(next[0] ?? null);
@@ -570,7 +591,7 @@ export default function App() {
   };
 
   if (pageView === 'landing') {
-    return <LandingPage onEnterStudio={() => navigateView('studio')} assetCount={assets.length} />;
+    return <LandingPage onEnterStudio={() => navigateView('studio')} assets={assets} />;
   }
 
   return (
@@ -1641,6 +1662,24 @@ export default function App() {
                   : 'Float'}
           </span>
         </button>
+
+        {animClips.length > 1 && (
+          <select
+            value={activeClipIndex}
+            onChange={(e) => {
+              setActiveClipIndex(Number(e.target.value));
+              setMotionMode('clip');
+            }}
+            className="rounded-xl border border-white/[0.1] bg-black/50 px-2 py-1 text-[11px] text-zinc-200 focus:border-[#CCFF00]/50 focus:outline-none max-w-[115px] cursor-pointer shrink-0"
+            title="Switch Embedded Animation Clip"
+          >
+            {animClips.map((name, idx) => (
+              <option key={`${name}-${idx}`} value={idx}>
+                {name}
+              </option>
+            ))}
+          </select>
+        )}
 
         {/* Auto-Rotate */}
         <button
