@@ -64,6 +64,7 @@ class Forge3DGPUWorker:
         self.hy_mv = None
         self.hy_paint = None
         self.trellis_pipe = None
+        self.t2i_pipe = None
         self.api_key = os.environ.get("FORGE3D_WORKER_API_KEY", "").strip()
 
     def _get_hunyuan(self, multiview: bool = False, need_paint: bool = True):
@@ -112,10 +113,69 @@ class Forge3DGPUWorker:
                 "ok": True,
                 "worker": "modal-l40s-v4",
                 "engines": ["hunyuan3d-2.1", "trellis", "triposg"],
+                "supports_text_to_3d": True,
                 "supports_multiview": True,
                 "supports_repaint": True,
                 "supports_retopo": True,
             }
+
+        @web_app.post("/generate-text")
+        async def generate_text(
+            prompt: str = Form(...),
+            negative_prompt: str = Form(""),
+            art_style: str = Form("realistic"),
+            pose: str = Form("none"),
+            seed: int = Form(42),
+            texture_res: str = Form("2k"),
+            delight: str = Form("true"),
+            engine: str = Form("hunyuan3d-2.1"),
+            quality: str = Form("hd_pbr"),
+            polycount: int = Form(35000),
+            topology: str = Form("quad"),
+            symmetry: str = Form("true"),
+            authorization: Optional[str] = Header(default=None),
+        ):
+            import torch
+            from diffusers import AutoPipelineForText2Image
+
+            verify_auth(authorization)
+            if self.t2i_pipe is None:
+                self.t2i_pipe = AutoPipelineForText2Image.from_pretrained(
+                    "stabilityai/sdxl-turbo", torch_dtype=torch.float16, variant="fp16"
+                ).to("cuda")
+
+            pose_str = (
+                ", standing in symmetrical T-pose"
+                if pose == "t_pose"
+                else ", standing in symmetrical A-pose"
+                if pose == "a_pose"
+                else ""
+            )
+            full_prompt = f"single 3D asset render of {prompt}, {art_style} style{pose_str}, centered full view, plain white studio background"
+            gen = torch.Generator(device="cuda").manual_seed(int(seed))
+            concept_img = self.t2i_pipe(
+                prompt=full_prompt,
+                negative_prompt=negative_prompt or None,
+                num_inference_steps=4,
+                guidance_scale=0.0,
+                generator=gen,
+            ).images[0].convert("RGBA")
+
+            pil_main = remove_bg_fn(concept_img)
+            need_pbr = quality == "hd_pbr"
+            steps = 15 if (engine == "triposg" or not need_pbr) else 35
+            shape_pipe, paint_pipe = self._get_hunyuan(multiview=False, need_paint=need_pbr)
+            mesh = shape_pipe(image=pil_main, num_inference_steps=steps)[0]
+            mesh = postprocess_mesh(
+                mesh,
+                target_polycount=int(polycount),
+                normalize_height=1.75,
+                enforce_symmetry=(str(symmetry).lower() == "true"),
+            )
+            if need_pbr and paint_pipe is not None:
+                mesh = paint_pipe(mesh, image=pil_main)
+            glb_bytes = export_mesh_bytes(mesh, fmt="glb")
+            return Response(content=glb_bytes, media_type="model/gltf-binary")
 
         @web_app.post("/multiview")
         async def multiview(

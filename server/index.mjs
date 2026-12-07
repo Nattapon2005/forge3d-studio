@@ -483,8 +483,204 @@ app.post('/api/blender/export-fbx', async (req, res) => {
 });
 
 // ==========================================================
-// 7. MULTI-ENGINE + MULTI-VIEW GENERATION (WITH CREDIT METERING)
+// 7. TEXT-TO-3D, PROMPT ENHANCER & MULTI-VIEW IMAGE-TO-3D
 // ==========================================================
+const ART_STYLE_DESCRIPTORS = {
+  realistic: 'photorealistic PBR materials, micro-surface detail, studio 3D asset',
+  stylized: 'stylized hand-painted game asset, expressive proportions, vibrant albedo',
+  scifi: 'hard-surface sci-fi cyber design, precision panel seams, metallic armor & emissive accents',
+  lowpoly: 'clean faceted low-poly 3D game asset, crisp silhouette, optimized geometry',
+  anime: 'anime 3D character style, clean cel-friendly surfaces, balanced silhouette',
+  voxel: 'stylized voxel 3D sculpture, crisp cubic blocks, clean color separation',
+  sculpture: 'fine art museum sculpture, matte marble and brushed bronze surface finish',
+  dark_fantasy: 'dark fantasy ornate gothic metalwork, weathered steel and carved obsidian details',
+};
+
+app.post('/api/prompt/enhance', (req, res) => {
+  const { prompt = '', artStyle = 'realistic', pose = 'none', delight = true } = req.body || {};
+  const raw = String(prompt).trim();
+  if (!raw) return res.status(400).json({ ok: false, error: 'กรุณาพิมพ์ไอเดียสั้นๆ ก่อนกด Enhance Prompt' });
+
+  const styleDesc = ART_STYLE_DESCRIPTORS[artStyle] || ART_STYLE_DESCRIPTORS.realistic;
+  const poseDesc =
+    pose === 't_pose'
+      ? ', standing upright in symmetrical T-pose with arms extended horizontally for rigging'
+      : pose === 'a_pose'
+        ? ', standing upright in symmetrical A-pose with arms angled slightly outward for rigging'
+        : '';
+  const lightingDesc = delight
+    ? ', neutral delighted albedo without harsh baked shadows'
+    : ', dramatic studio rim lighting';
+
+  const enhanced = `${raw}, ${styleDesc}${poseDesc}${lightingDesc}, isolated single 3D object, centered, watertight clean topology, high-detail 3D model`;
+  res.json({
+    ok: true,
+    enhanced: enhanced.slice(0, 1024),
+    suggestedNegative: 'blurry, low quality, messy geometry, floating artifacts, background clutter, cropped, text, watermark',
+  });
+});
+
+app.post('/api/generate/text', async (req, res) => {
+  const body = req.body || {};
+  const prompt = String(body.prompt || '').trim();
+  if (!prompt) return res.status(400).json({ ok: false, error: 'กรุณาพิมพ์ Prompt อธิบายโมเดล 3D ที่ต้องการสร้าง' });
+
+  const { ownerKey, username } = await resolveOwnerKey(req);
+  const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+  const quality = body.quality || 'hd_pbr';
+  const variations = Math.max(1, Math.min(4, Number(body.variations || 1)));
+  const costPer = cfg.workerMode === 'demo' ? 0 : quality === 'hd_pbr' ? ACTION_COSTS.hd_pbr : ACTION_COSTS.draft;
+  const totalCost = costPer * variations;
+  const charge = await billingStore.chargeCredits(ownerKey, totalCost, `Text-to-3D x${variations} (${body.engine || 'hunyuan3d-2.1'})`);
+  if (!charge.ok) return res.status(402).json({ ok: false, error: charge.error });
+
+  const engine = body.engine || 'hunyuan3d-2.1';
+  const polycount = Number(body.polycount || 35000);
+  const topology = body.topology || 'quad';
+  const symmetry = body.symmetry !== false;
+  const artStyle = body.artStyle || 'realistic';
+  const pose = body.pose || 'none';
+  const negativePrompt = String(body.negativePrompt || '').trim().slice(0, 255);
+  const textureRes = body.textureRes || '2k';
+  const delight = body.delight !== false;
+  const baseSeed = Number.isFinite(Number(body.seed)) && Number(body.seed) > 0
+    ? Math.floor(Number(body.seed))
+    : Math.floor(Math.random() * 899999 + 100000);
+  const workspaceId = body.workspaceId || 'ws_default';
+  const baseName = (String(body.name || '').trim() || prompt.slice(0, 36).replace(/\s+/g, '_')).slice(0, 52);
+
+  const createdJobs = [];
+  for (let v = 0; v < variations; v++) {
+    const jobId = crypto.randomUUID().slice(0, 8);
+    const varSeed = baseSeed + v * 101;
+    const assetName = variations > 1 ? `${baseName}_v${v + 1}` : baseName;
+    const job = {
+      id: jobId,
+      mode: 'text',
+      status: 'queued',
+      progress: 10,
+      stage: `Encoding prompt ("${prompt.slice(0, 34)}…") & style (${artStyle})...`,
+      prompt,
+      negativePrompt,
+      artStyle,
+      pose,
+      seed: varSeed,
+      textureRes,
+      delight,
+      engine,
+      quality,
+      polycount,
+      topology,
+      symmetry,
+      workspaceId,
+      createdBy: username,
+      viewCount: 1,
+      assetName,
+      previewImageUrl: null,
+      asset: null,
+      error: null,
+      createdAt: new Date().toISOString(),
+    };
+    jobs.set(jobId, job);
+    createdJobs.push(job);
+
+    runTextGenerationJob(job).catch((err) => {
+      job.status = 'failed';
+      job.error = err?.message || String(err);
+      job.stage = 'Text-to-3D generation failed';
+    });
+  }
+
+  res.json({ ok: true, job: createdJobs[0], jobs: createdJobs, charged: totalCost });
+});
+
+async function runTextGenerationJob(job) {
+  const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+  const outFilename = `${job.id}.glb`;
+  const outPath = path.join(MODELS_DIR, outFilename);
+  job.status = 'processing';
+
+  let glbBuffer;
+  if (cfg.workerMode !== 'demo' && cfg.workerUrl) {
+    job.progress = 26;
+    job.stage = `Generating concept view & 3D mesh from prompt on ${cfg.workerMode.toUpperCase()} GPU...`;
+
+    const form = new FormData();
+    form.append('prompt', job.prompt);
+    form.append('negative_prompt', job.negativePrompt || '');
+    form.append('art_style', job.artStyle);
+    form.append('pose', job.pose);
+    form.append('seed', String(job.seed));
+    form.append('texture_res', job.textureRes);
+    form.append('delight', String(job.delight));
+    form.append('engine', job.engine);
+    form.append('quality', job.quality);
+    form.append('polycount', String(job.polycount));
+    form.append('topology', job.topology);
+    form.append('symmetry', String(job.symmetry));
+
+    const headers = cfg.workerApiKey ? { Authorization: `Bearer ${cfg.workerApiKey}` } : {};
+    job.progress = 58;
+    job.stage = `Sculpting ${job.artStyle} geometry + ${job.textureRes.toUpperCase()} PBR textures on GPU...`;
+
+    const resp = await fetch(`${cfg.workerUrl}/generate-text`, { method: 'POST', headers, body: form });
+    if (!resp.ok) throw new Error(`GPU Worker error (${resp.status}): ${(await resp.text()).slice(0, 240)}`);
+    glbBuffer = Buffer.from(await resp.arrayBuffer());
+  } else {
+    const steps = [
+      [28, `Synthesizing "${job.artStyle}" concept from prompt (seed ${job.seed})...`],
+      [58, `Reconstructing 3D ${job.topology} mesh (${(job.polycount / 1000).toFixed(0)}k tris${job.pose !== 'none' ? `, ${job.pose.toUpperCase()}` : ''})...`],
+      [84, `Baking ${job.textureRes.toUpperCase()} ${job.delight ? 'Delighted ' : ''}PBR material & packing GLB...`],
+    ];
+    for (const [pct, msg] of steps) {
+      job.progress = pct;
+      job.stage = msg;
+      await new Promise((r) => setTimeout(r, 380));
+    }
+    await writeDemoGlb(outPath, {
+      polycount: job.polycount,
+      prompt: job.prompt,
+      artStyle: job.artStyle,
+      pose: job.pose,
+      seed: job.seed,
+    });
+    glbBuffer = await fs.readFile(outPath);
+  }
+
+  job.progress = 93;
+  job.stage = `Saving GLB via ${storageAdapter.driverName}...`;
+  const stored = await storageAdapter.putObject(outFilename, glbBuffer);
+
+  const asset = {
+    id: job.id,
+    workspaceId: job.workspaceId || 'ws_default',
+    createdBy: job.createdBy || 'Guest',
+    name: job.assetName,
+    prompt: job.prompt,
+    artStyle: job.artStyle,
+    pose: job.pose,
+    seed: job.seed,
+    textureRes: job.textureRes,
+    engine: cfg.workerMode === 'demo' ? `${job.engine} · Text (Demo)` : `${job.engine} · Text`,
+    quality: job.quality === 'hd_pbr' ? `HD + ${job.textureRes.toUpperCase()} PBR` : 'Draft Fast',
+    polycount: job.polycount,
+    topology: job.topology,
+    viewCount: 1,
+    filename: outFilename,
+    modelUrl: stored.publicUrl,
+    previewImageUrl: null,
+    byteSize: glbBuffer.length,
+    createdAt: new Date().toISOString(),
+  };
+
+  await assetStore.create(asset);
+
+  job.asset = asset;
+  job.progress = 100;
+  job.stage = 'Completed — ready for Particle Reconstruct, AI Re-Paint, export & Blender!';
+  job.status = 'completed';
+}
+
 app.post(
   '/api/generate',
   upload.fields([

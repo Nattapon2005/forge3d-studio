@@ -13,6 +13,11 @@ export interface StudioAsset {
   workspaceId?: string;
   createdBy?: string;
   name: string;
+  prompt?: string;
+  artStyle?: string;
+  pose?: string;
+  seed?: number;
+  textureRes?: string;
   engine: string;
   quality: string;
   polycount: number;

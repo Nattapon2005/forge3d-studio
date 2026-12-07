@@ -33,6 +33,8 @@ import {
   ChevronDown,
   Eye,
   Home,
+  Dices,
+  Type,
 } from 'lucide-react';
 import { Viewport3D, type Viewport3DHandle } from './components/Viewport3D';
 import { LandingPage } from './components/LandingPage';
@@ -58,6 +60,50 @@ import type {
 type StudioTool = 'create' | 'texture' | 'export';
 
 const VIEW_SLOTS = ['Front', 'Side', 'Back', '3/4 View'] as const;
+
+const ART_STYLES = [
+  { id: 'realistic', label: 'Realistic PBR' },
+  { id: 'stylized', label: 'Stylized' },
+  { id: 'scifi', label: 'Sci-Fi Cyber' },
+  { id: 'lowpoly', label: 'Low-Poly' },
+  { id: 'anime', label: 'Anime' },
+  { id: 'voxel', label: 'Voxel' },
+  { id: 'sculpture', label: 'Sculpture' },
+  { id: 'dark_fantasy', label: 'Dark Fantasy' },
+] as const;
+
+const SAMPLE_PROMPTS = [
+  {
+    name: 'Cyber_Samurai_Mecha',
+    style: 'scifi',
+    pose: 'a_pose' as const,
+    prompt: 'Futuristic cyberpunk samurai android warrior, matte carbon armor plates with brushed titanium joints and glowing lime visor',
+  },
+  {
+    name: 'Spirit_Wolf_3D',
+    style: 'stylized',
+    pose: 'none' as const,
+    prompt: 'Majestic arctic spirit wolf in heroic stride, sculpted fur mane, luminous rune markings, clean game character silhouette',
+  },
+  {
+    name: 'Valkyrie_GT_Hypercar',
+    style: 'realistic',
+    pose: 'none' as const,
+    prompt: 'Aerodynamic futuristic electric hypercar, low-slung carbon fiber body, sculpted wheel arches, tinted glass canopy and rear wing',
+  },
+  {
+    name: 'Ancient_Treasure_Chest',
+    style: 'dark_fantasy',
+    pose: 'none' as const,
+    prompt: 'Ornate medieval wooden treasure chest reinforced with forged iron bands, engraved lock and gold corner brackets',
+  },
+  {
+    name: 'Plasma_Katana_Blade',
+    style: 'scifi',
+    pose: 'none' as const,
+    prompt: 'High-tech sci-fi plasma katana sword with carbon-wrapped hilt, geometric crossguard and glowing energy edge',
+  },
+];
 
 const DEFAULT_PBR: PbrTweaks = {
   roughnessOffset: 0,
@@ -145,10 +191,22 @@ export default function App() {
   const [assetSearch, setAssetSearch] = useState('');
   const [showAdvancedMesh, setShowAdvancedMesh] = useState(true);
 
-  // Generation parameters
+  // Generation parameters (Text-to-3D + Image-to-3D + Multi-View 4-Slot)
   const [engines, setEngines] = useState<EngineInfo[]>([]);
   const [selectedEngine, setSelectedEngine] = useState('hunyuan3d-2.1');
-  const [inputMode, setInputMode] = useState<'single' | 'multiview'>('single');
+  const [inputMode, setInputMode] = useState<'text' | 'single' | 'multiview'>('text');
+  const [promptText, setPromptText] = useState('');
+  const [negativePrompt, setNegativePrompt] = useState('');
+  const [showNegativePrompt, setShowNegativePrompt] = useState(false);
+  const [artStyle, setArtStyle] = useState<string>('scifi');
+  const [charPose, setCharPose] = useState<'none' | 'a_pose' | 't_pose'>('none');
+  const [variations, setVariations] = useState<1 | 2 | 4>(1);
+  const [seedInput, setSeedInput] = useState<string>('');
+  const [textureRes, setTextureRes] = useState<'1k' | '2k' | '4k'>('2k');
+  const [delightPbr, setDelightPbr] = useState<boolean>(true);
+  const [enhancingPrompt, setEnhancingPrompt] = useState<boolean>(false);
+  const [sampleIdx, setSampleIdx] = useState<number>(0);
+
   const [quality, setQuality] = useState<'draft' | 'hd_pbr'>('hd_pbr');
   const [polycount, setPolycount] = useState(35000);
   const [topology, setTopology] = useState<'quad' | 'triangle'>('quad');
@@ -336,7 +394,126 @@ export default function App() {
     }
   };
 
+  const handleEnhancePrompt = async () => {
+    if (!promptText.trim()) {
+      notify('err', 'กรุณาพิมพ์ไอเดียสั้นๆ ในช่อง Prompt ก่อนกด Enhance');
+      return;
+    }
+    setEnhancingPrompt(true);
+    try {
+      const resp = await fetch('/api/prompt/enhance', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: promptText, artStyle, pose: charPose, delight: delightPbr }),
+      });
+      const data = await resp.json();
+      if (data.ok && data.enhanced) {
+        setPromptText(data.enhanced);
+        if (!negativePrompt && data.suggestedNegative) {
+          setNegativePrompt(data.suggestedNegative);
+        }
+        notify('ok', 'ปรับแต่ง Prompt ให้ละเอียดระดับ Production 3D แล้ว!');
+      } else {
+        notify('err', data.error || 'Prompt enhance failed');
+      }
+    } finally {
+      setEnhancingPrompt(false);
+    }
+  };
+
+  const handleSurprisePrompt = () => {
+    const sample = SAMPLE_PROMPTS[sampleIdx % SAMPLE_PROMPTS.length];
+    setSampleIdx((i) => i + 1);
+    setPromptText(sample.prompt);
+    setArtStyle(sample.style);
+    setCharPose(sample.pose);
+    setAssetName(sample.name);
+  };
+
+  const pollBatchJobs = (jobList: GenerationJob[]) => {
+    if (jobList.length === 0) return;
+    setActiveJob(jobList[0]);
+    const pendingIds = new Set(jobList.map((j) => j.id));
+    let activatedFirst = false;
+
+    const pollId = window.setInterval(async () => {
+      try {
+        for (const jid of Array.from(pendingIds)) {
+          const jr = await fetch(`/api/jobs/${jid}`);
+          const jd = await jr.json();
+          if (!jd.job) continue;
+          if (jid === jobList[0].id || pendingIds.size === 1) {
+            setActiveJob(jd.job);
+          }
+          if (jd.job.status === 'completed' && jd.job.asset) {
+            pendingIds.delete(jid);
+            setAssets((prev) => [jd.job.asset, ...prev.filter((a) => a.id !== jd.job.asset.id)]);
+            if (!activatedFirst) {
+              activatedFirst = true;
+              setActiveAsset(jd.job.asset);
+              setRightDrawerOpen(true);
+            }
+          } else if (jd.job.status === 'failed') {
+            pendingIds.delete(jid);
+            notify('err', jd.job.error || 'Generation failed');
+          }
+        }
+        if (pendingIds.size === 0) {
+          window.clearInterval(pollId);
+          notify(
+            'ok',
+            jobList.length > 1
+              ? `สร้างโมเดลครบ ${jobList.length} เวอร์ชันแล้ว! กดสลับดูใน Assets ด้านขวาได้เลย`
+              : `สร้างโมเดลสำเร็จ! พร้อมทำ Particle Reconstruct, AI Re-Paint และส่งออกฟรี`,
+          );
+        }
+      } catch {
+        window.clearInterval(pollId);
+      }
+    }, 500);
+  };
+
   const handleGenerate = async () => {
+    if (inputMode === 'text') {
+      if (!promptText.trim()) {
+        notify('err', 'กรุณาพิมพ์ Prompt อธิบายโมเดล 3 มิติก่อนกด Generate');
+        return;
+      }
+      try {
+        const resp = await fetch('/api/generate/text', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...makeAuthHeader() },
+          body: JSON.stringify({
+            prompt: promptText,
+            negativePrompt,
+            artStyle,
+            pose: charPose,
+            variations,
+            seed: seedInput.trim() ? Number(seedInput) : undefined,
+            textureRes,
+            delight: delightPbr,
+            engine: selectedEngine,
+            quality,
+            polycount,
+            topology,
+            symmetry,
+            workspaceId: activeWorkspaceId,
+            name: assetName,
+          }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.jobs) {
+          notify('err', data.error || 'Failed to start Text-to-3D generation');
+          return;
+        }
+        if (data.charged) setCreditBalance((b) => Math.max(0, b - data.charged));
+        pollBatchJobs(data.jobs);
+      } catch (e) {
+        notify('err', String(e));
+      }
+      return;
+    }
+
     const activeViews =
       inputMode === 'multiview' ? slotFiles.filter((f): f is File => Boolean(f)) : slotFiles[0] ? [slotFiles[0]] : [];
     if (activeViews.length === 0) {
@@ -365,27 +542,7 @@ export default function App() {
       }
 
       if (data.charged) setCreditBalance((b) => Math.max(0, b - data.charged));
-      setActiveJob(data.job);
-      const pollId = window.setInterval(async () => {
-        try {
-          const jr = await fetch(`/api/jobs/${data.job.id}`);
-          const jd = await jr.json();
-          if (!jd.job) return;
-          setActiveJob(jd.job);
-          if (jd.job.status === 'completed' && jd.job.asset) {
-            window.clearInterval(pollId);
-            setAssets((prev) => [jd.job.asset, ...prev.filter((a) => a.id !== jd.job.asset.id)]);
-            setActiveAsset(jd.job.asset);
-            setRightDrawerOpen(true);
-            notify('ok', `สร้างโมเดล "${jd.job.asset.name}" สำเร็จ! พร้อมแชร์ลิงก์ โหลดฟรี หรือส่งเข้า Blender`);
-          } else if (jd.job.status === 'failed') {
-            window.clearInterval(pollId);
-            notify('err', jd.job.error || 'Generation failed');
-          }
-        } catch {
-          window.clearInterval(pollId);
-        }
-      }, 500);
+      pollBatchJobs([data.job]);
     } catch (e) {
       notify('err', String(e));
     }
@@ -585,7 +742,7 @@ export default function App() {
         : { label: 'GPU Unset', dot: 'bg-rose-400' };
 
   const toolMeta: Record<StudioTool, { title: string; subtitle: string }> = {
-    create: { title: 'Create 3D', subtitle: 'Image / Multi-View to 3D Mesh' },
+    create: { title: 'Create 3D', subtitle: 'Text, Image & 4-View to 3D Mesh' },
     texture: { title: 'Texture & PBR', subtitle: 'AI Re-Paint & Live Studio Lookdev' },
     export: { title: 'Export & Bridge', subtitle: 'Free Formats, Share & Blender Rig' },
   };
@@ -833,31 +990,183 @@ export default function App() {
             {activeTool === 'create' && (
               <>
                 <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
-                  {/* Reference Upload Section */}
-                  <section className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-medium text-zinc-400">Reference Input</span>
-                      <div className="inline-flex rounded-lg bg-white/[0.04] p-0.5 border border-white/[0.07]">
-                        <button
-                          onClick={() => setInputMode('single')}
-                          className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
-                            inputMode === 'single' ? 'bg-[#CCFF00] text-zinc-950 font-semibold' : 'text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          Single
-                        </button>
-                        <button
-                          onClick={() => setInputMode('multiview')}
-                          className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
-                            inputMode === 'multiview' ? 'bg-[#CCFF00] text-zinc-950 font-semibold' : 'text-zinc-400 hover:text-white'
-                          }`}
-                        >
-                          4-View
-                        </button>
-                      </div>
+                  {/* 3-Mode Input Switcher: Text-to-3D | Image | 4-View */}
+                  <section className="space-y-2.5">
+                    <div className="grid grid-cols-3 rounded-xl bg-white/[0.04] p-0.5 border border-white/[0.08]">
+                      {(
+                        [
+                          { id: 'text', label: 'Text to 3D', icon: Type },
+                          { id: 'single', label: 'Image', icon: ImagePlus },
+                          { id: 'multiview', label: '4-View', icon: Layers },
+                        ] as const
+                      ).map((tab) => {
+                        const Icon = tab.icon;
+                        const active = inputMode === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            onClick={() => setInputMode(tab.id)}
+                            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition cursor-pointer ${
+                              active ? 'bg-[#CCFF00] text-zinc-950 font-semibold' : 'text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            <Icon className="w-3 h-3" />
+                            <span>{tab.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
 
-                    {inputMode === 'single' ? (
+                    {inputMode === 'text' ? (
+                      <div className="space-y-3">
+                        {/* Main Prompt Box */}
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-medium text-zinc-400">Prompt</span>
+                            <span className="font-mono text-[10px] text-zinc-500">{promptText.length} / 1024</span>
+                          </div>
+                          <textarea
+                            rows={4}
+                            maxLength={1024}
+                            value={promptText}
+                            onChange={(e) => setPromptText(e.target.value)}
+                            placeholder="อธิบายโมเดล 3D ที่ต้องการ (ไทยหรืออังกฤษ) เช่น Futuristic cyberpunk wolf with metallic armor plates..."
+                            className="w-full rounded-xl border border-white/[0.1] bg-white/[0.03] px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-[#CCFF00]/50 focus:bg-white/[0.05] focus:outline-none resize-none leading-relaxed"
+                          />
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={handleEnhancePrompt}
+                              disabled={enhancingPrompt || !promptText.trim()}
+                              className="flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] py-1.5 text-[11px] font-medium text-zinc-200 disabled:opacity-35 transition cursor-pointer"
+                            >
+                              <Wand2 className="w-3 h-3 text-[#CCFF00]" />
+                              <span>{enhancingPrompt ? 'Enhancing…' : 'Enhance Prompt'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleSurprisePrompt}
+                              className="flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.08] py-1.5 text-[11px] font-medium text-zinc-200 transition cursor-pointer"
+                            >
+                              <Dices className="w-3 h-3 text-violet-300" />
+                              <span>Surprise Me</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Art Style Presets */}
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] font-medium text-zinc-400">Art Style</span>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {ART_STYLES.map((st) => (
+                              <button
+                                key={st.id}
+                                type="button"
+                                onClick={() => setArtStyle(st.id)}
+                                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium text-left transition cursor-pointer ${
+                                  artStyle === st.id
+                                    ? 'border-[#CCFF00]/60 bg-[#CCFF00]/12 text-[#CCFF00]'
+                                    : 'border-white/[0.07] bg-white/[0.02] text-zinc-400 hover:border-white/[0.15] hover:text-zinc-200'
+                                }`}
+                              >
+                                {st.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Character Pose (Rigging Ready) */}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-zinc-400">Character Pose</span>
+                          <div className="inline-flex rounded-lg bg-white/[0.04] p-0.5 border border-white/[0.08]">
+                            {(
+                              [
+                                { id: 'none', label: 'Natural' },
+                                { id: 'a_pose', label: 'A-Pose' },
+                                { id: 't_pose', label: 'T-Pose' },
+                              ] as const
+                            ).map((p) => (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => setCharPose(p.id)}
+                                className={`rounded-md px-2 py-0.5 text-[10px] font-medium transition cursor-pointer ${
+                                  charPose === p.id ? 'bg-[#CCFF00] text-zinc-950 font-semibold' : 'text-zinc-400 hover:text-white'
+                                }`}
+                              >
+                                {p.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Batch Variations & Seed */}
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <span className="text-[10px] text-zinc-500">Variations</span>
+                            <div className="grid grid-cols-3 rounded-lg bg-white/[0.04] p-0.5 border border-white/[0.08]">
+                              {([1, 2, 4] as const).map((v) => (
+                                <button
+                                  key={v}
+                                  type="button"
+                                  onClick={() => setVariations(v)}
+                                  className={`rounded-md py-1 text-[11px] font-mono font-semibold transition cursor-pointer ${
+                                    variations === v ? 'bg-[#CCFF00] text-zinc-950' : 'text-zinc-400 hover:text-white'
+                                  }`}
+                                >
+                                  {v}×
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <span className="text-[10px] text-zinc-500">Seed (Optional)</span>
+                            <div className="flex gap-1">
+                              <input
+                                type="number"
+                                value={seedInput}
+                                onChange={(e) => setSeedInput(e.target.value)}
+                                placeholder="Random"
+                                className="w-full min-w-0 rounded-lg border border-white/[0.09] bg-white/[0.03] px-2 py-1 font-mono text-[11px] text-white placeholder:text-zinc-600 focus:border-[#CCFF00]/40 focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setSeedInput(String(Math.floor(Math.random() * 899999 + 100000)))}
+                                className="rounded-lg border border-white/[0.09] bg-white/[0.04] hover:bg-white/[0.09] px-2 text-zinc-300 cursor-pointer"
+                                title="Randomize Seed"
+                              >
+                                <Dices className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Collapsible Negative Prompt */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={() => setShowNegativePrompt((v) => !v)}
+                            className="flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                          >
+                            <ChevronDown
+                              className={`w-3 h-3 transition-transform ${showNegativePrompt ? 'rotate-180' : ''}`}
+                            />
+                            <span>Negative Prompt (สิ่งที่ไม่อยากให้มี)</span>
+                          </button>
+                          {showNegativePrompt && (
+                            <input
+                              type="text"
+                              maxLength={255}
+                              value={negativePrompt}
+                              onChange={(e) => setNegativePrompt(e.target.value)}
+                              placeholder="blurry, low quality, messy geometry, floating parts..."
+                              className="mt-1.5 w-full rounded-xl border border-white/[0.09] bg-white/[0.03] px-3 py-1.5 text-[11px] text-white placeholder:text-zinc-600 focus:border-white/30 focus:outline-none"
+                            />
+                          )}
+                        </div>
+                      </div>
+                    ) : inputMode === 'single' ? (
                       <div
                         onClick={() => fileInputRef.current?.click()}
                         onDragOver={(e) => e.preventDefault()}
@@ -1092,7 +1401,25 @@ export default function App() {
                           </div>
                         </div>
 
+                        <div className="flex items-center justify-between text-[12px]">
+                          <span className="text-zinc-400">Texture Res</span>
+                          <div className="inline-flex rounded-lg bg-white/[0.04] p-0.5 border border-white/[0.08]">
+                            {(['1k', '2k', '4k'] as const).map((res) => (
+                              <button
+                                key={res}
+                                onClick={() => setTextureRes(res)}
+                                className={`rounded-md px-2 py-0.5 text-[10px] uppercase font-mono font-semibold transition cursor-pointer ${
+                                  textureRes === res ? 'bg-[#CCFF00] text-zinc-950' : 'text-zinc-400 hover:text-white'
+                                }`}
+                              >
+                                {res}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
                         <div className="space-y-1 pt-1 border-t border-white/[0.06]">
+                          <ToggleSwitch checked={delightPbr} onChange={setDelightPbr} label="Delight (Remove Baked Light)" />
                           <ToggleSwitch checked={removeBg} onChange={setRemoveBg} label="Auto Remove Background" />
                           <ToggleSwitch checked={symmetry} onChange={setSymmetry} label="Symmetry Lock" />
                         </div>
@@ -1126,7 +1453,9 @@ export default function App() {
                     <Sparkles className="w-4 h-4" />
                     {activeJob?.status === 'processing'
                       ? `Generating (${activeJob.progress}%)…`
-                      : 'Generate 3D Model'}
+                      : inputMode === 'text' && variations > 1
+                        ? `Generate ${variations} Variations`
+                        : 'Generate 3D Model'}
                   </button>
                 </div>
               </>
