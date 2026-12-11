@@ -36,6 +36,11 @@ import {
   Dices,
   Type,
   LogIn,
+  Sun,
+  Camera,
+  Star,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 import { Viewport3D, type Viewport3DHandle } from './components/Viewport3D';
 import { LandingPage } from './components/LandingPage';
@@ -48,6 +53,7 @@ import type {
   CameraPreset,
   EngineInfo,
   GenerationJob,
+  LightingPreset,
   MeshStats,
   MotionMode,
   PbrTweaks,
@@ -58,7 +64,15 @@ import type {
   WorkspaceInfo,
 } from './types';
 
-type StudioTool = 'create' | 'texture' | 'export';
+type StudioTool = 'create' | 'texture' | 'lighting' | 'export';
+
+const LIGHTING_OPTIONS: { id: LightingPreset; label: string; sub: string; swatch: string }[] = [
+  { id: 'acid_cyber', label: 'Acid Cyber', sub: 'Violet rim + Acid fill', swatch: 'linear-gradient(135deg,#a78bfa,#ccff00)' },
+  { id: 'studio_softbox', label: 'Studio Softbox', sub: 'Neutral balanced key', swatch: 'linear-gradient(135deg,#ffffff,#94a3b8)' },
+  { id: 'sunset_gold', label: 'Sunset Gold', sub: 'Warm amber + twilight', swatch: 'linear-gradient(135deg,#fbbf24,#818cf8)' },
+  { id: 'neon_tokyo', label: 'Neon Tokyo', sub: 'Cyan + magenta rim', swatch: 'linear-gradient(135deg,#38bdf8,#f472b6)' },
+  { id: 'daylight', label: 'Pure Daylight', sub: 'Crisp outdoor studio', swatch: 'linear-gradient(135deg,#fffbeb,#7dd3fc)' },
+];
 
 const VIEW_SLOTS = ['Front', 'Side', 'Back', '3/4 View'] as const;
 
@@ -190,6 +204,15 @@ export default function App() {
   const [leftDrawerOpen, setLeftDrawerOpen] = useState(true);
   const [rightDrawerOpen, setRightDrawerOpen] = useState(true);
   const [assetSearch, setAssetSearch] = useState('');
+  const [assetFilter, setAssetFilter] = useState<'all' | 'starred' | 'text' | 'image'>('all');
+  const [assetViewMode, setAssetViewMode] = useState<'list' | 'grid'>('list');
+  const [starredIds, setStarredIds] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('forge3d_starred') || '[]');
+    } catch {
+      return [];
+    }
+  });
   const [showAdvancedMesh, setShowAdvancedMesh] = useState(true);
 
   // Generation parameters (Text-to-3D + Image-to-3D + Multi-View 4-Slot)
@@ -259,9 +282,13 @@ export default function App() {
   const [blenderPbr, setBlenderPbr] = useState(true);
   const [blenderAutoRig, setBlenderAutoRig] = useState(false);
 
-  // Viewport & Motion controls
+  // Viewport, Lighting & Motion controls
   const [shading, setShading] = useState<ShadingMode>('pbr');
   const [backdrop, setBackdrop] = useState<BackdropTheme>('dark');
+  const [lightingPreset, setLightingPreset] = useState<LightingPreset>('acid_cyber');
+  const [lightRotation, setLightRotation] = useState<number>(0);
+  const [envIntensity, setEnvIntensity] = useState<number>(0.95);
+  const [showGrid, setShowGrid] = useState<boolean>(true);
   const [autoRotate, setAutoRotate] = useState(true);
   const [motionMode, setMotionMode] = useState<MotionMode>('off');
   const [animClips, setAnimClips] = useState<string[]>([]);
@@ -345,13 +372,42 @@ export default function App() {
       });
   }, []);
 
+  const toggleStarAsset = (id: string) => {
+    setStarredIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      localStorage.setItem('forge3d_starred', JSON.stringify(next));
+      return next;
+    });
+  };
+
+  const handleCapturePng = () => {
+    const dataUrl = viewportRef.current?.capturePngDataUrl();
+    if (!dataUrl) {
+      notify('err', 'ไม่สามารถจับภาพ Viewport ได้');
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `${(activeAsset?.name || 'forge3d_render').replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
+    a.click();
+    notify('ok', 'บันทึกภาพเรนเดอร์ .PNG เรียบร้อยแล้ว!');
+  };
+
   const filteredAssets = useMemo(() => {
     const q = assetSearch.trim().toLowerCase();
-    if (!q) return assets;
-    return assets.filter(
-      (a) => a.name.toLowerCase().includes(q) || a.engine.toLowerCase().includes(q) || (a.createdBy || '').toLowerCase().includes(q),
-    );
-  }, [assets, assetSearch]);
+    return assets.filter((a) => {
+      if (assetFilter === 'starred' && !starredIds.includes(a.id)) return false;
+      if (assetFilter === 'text' && !a.prompt && !a.engine.toLowerCase().includes('text')) return false;
+      if (assetFilter === 'image' && (Boolean(a.prompt) || a.engine.toLowerCase().includes('text'))) return false;
+      if (!q) return true;
+      return (
+        a.name.toLowerCase().includes(q) ||
+        a.engine.toLowerCase().includes(q) ||
+        (a.prompt || '').toLowerCase().includes(q) ||
+        (a.createdBy || '').toLowerCase().includes(q)
+      );
+    });
+  }, [assets, assetSearch, assetFilter, starredIds]);
 
   const setSlotFile = (index: number, file: File | null) => {
     setSlotFiles((prev) => {
@@ -764,7 +820,8 @@ export default function App() {
 
   const toolMeta: Record<StudioTool, { title: string; subtitle: string }> = {
     create: { title: 'Create 3D', subtitle: 'Text, Image & 4-View to 3D Mesh' },
-    texture: { title: 'Texture & PBR', subtitle: 'AI Re-Paint & Live Studio Lookdev' },
+    texture: { title: 'Texture & PBR', subtitle: 'AI Re-Paint & Live Material Lookdev' },
+    lighting: { title: 'Studio Lighting', subtitle: 'HDRI Presets, Light Rotation & Snap' },
     export: { title: 'Export & Bridge', subtitle: 'Free Formats, Share & Blender Rig' },
   };
 
@@ -823,6 +880,10 @@ export default function App() {
           modelUrl={activeAsset?.modelUrl ?? null}
           shading={shading}
           backdrop={backdrop}
+          lightingPreset={lightingPreset}
+          lightRotation={lightRotation}
+          envIntensity={envIntensity}
+          showGrid={showGrid}
           autoRotate={autoRotate}
           motionMode={motionMode}
           activeClipIndex={activeClipIndex}
@@ -999,6 +1060,7 @@ export default function App() {
               [
                 { id: 'create', icon: Sparkles, label: 'Create 3D' },
                 { id: 'texture', icon: Paintbrush, label: 'Texture & PBR' },
+                { id: 'lighting', icon: Sun, label: 'Studio Lighting & HDRI' },
                 { id: 'export', icon: Download, label: 'Export & Blender' },
               ] as const
             ).map((item) => {
@@ -1679,7 +1741,102 @@ export default function App() {
             )}
 
             {/* ========================================
-                MODE 3: EXPORT & BLENDER BRIDGE
+                MODE 3: STUDIO LIGHTING & HDRI ENVIRONMENT
+            ======================================== */}
+            {activeTool === 'lighting' && (
+              <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+                <section className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-medium text-zinc-400">HDRI &amp; Light Mood</span>
+                    <button
+                      onClick={() => {
+                        setLightingPreset('acid_cyber');
+                        setLightRotation(0);
+                        setEnvIntensity(0.95);
+                        setShowGrid(true);
+                      }}
+                      className="text-[11px] text-zinc-400 hover:text-white flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" /> Reset
+                    </button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {LIGHTING_OPTIONS.map((opt) => {
+                      const active = lightingPreset === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          onClick={() => setLightingPreset(opt.id)}
+                          className={`w-full flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition cursor-pointer ${
+                            active
+                              ? 'border-[#CCFF00]/60 bg-[#CCFF00]/[0.09] text-white'
+                              : 'border-white/[0.07] bg-white/[0.02] text-zinc-300 hover:border-white/[0.16]'
+                          }`}
+                        >
+                          <span
+                            className="w-6 h-6 rounded-full shrink-0 border border-white/20"
+                            style={{ background: opt.swatch }}
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold leading-tight">{opt.label}</div>
+                            <div className="text-[10px] text-zinc-400 mt-0.5">{opt.sub}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                <section className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5 space-y-3.5">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-zinc-400">Light Rig Rotation</span>
+                      <span className="font-mono text-[#CCFF00]">{lightRotation}°</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={360}
+                      step={5}
+                      value={lightRotation}
+                      onChange={(e) => setLightRotation(Number(e.target.value))}
+                      className="w-full studio-slider"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-zinc-400">HDRI Reflections</span>
+                      <span className="font-mono text-zinc-200">{envIntensity.toFixed(2)}×</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={2.0}
+                      step={0.05}
+                      value={envIntensity}
+                      onChange={(e) => setEnvIntensity(Number(e.target.value))}
+                      className="w-full studio-slider"
+                    />
+                  </div>
+
+                  <div className="pt-1 border-t border-white/[0.06]">
+                    <ToggleSwitch checked={showGrid} onChange={setShowGrid} label="Show Studio Floor Grid" />
+                  </div>
+                </section>
+
+                <button
+                  onClick={handleCapturePng}
+                  className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#CCFF00] hover:bg-[#D9FF4D] py-2.5 text-xs font-bold text-zinc-950 transition cursor-pointer"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>Capture Studio PNG Snapshot</span>
+                </button>
+              </div>
+            )}
+
+            {/* ========================================
+                MODE 4: EXPORT & BLENDER BRIDGE
             ======================================== */}
             {activeTool === 'export' && (
               <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
@@ -1836,10 +1993,17 @@ export default function App() {
               <Layers className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
               <span className="text-[12px] font-semibold text-white truncate">Assets</span>
               <span className="rounded-md bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-mono text-zinc-400">
-                {assets.length}
+                {filteredAssets.length}
               </span>
             </div>
             <div className="flex items-center gap-1">
+              <button
+                onClick={() => setAssetViewMode((v) => (v === 'list' ? 'grid' : 'list'))}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-white/[0.08] hover:text-white transition cursor-pointer"
+                title={assetViewMode === 'list' ? 'Switch to Grid View' : 'Switch to List View'}
+              >
+                {assetViewMode === 'list' ? <LayoutGrid className="w-3.5 h-3.5" /> : <List className="w-3.5 h-3.5" />}
+              </button>
               <button
                 onClick={() => glbImportRef.current?.click()}
                 className="rounded-lg px-2 py-1 text-[11px] text-zinc-300 hover:bg-white/[0.07] hover:text-white transition cursor-pointer"
@@ -1857,84 +2021,156 @@ export default function App() {
             </div>
           </div>
 
-          {/* Search Filter */}
-          <div className="px-3 pt-2.5 pb-1.5 shrink-0">
+          {/* Search & Category Filter Tabs */}
+          <div className="px-3 pt-2.5 pb-1.5 space-y-2 shrink-0">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={assetSearch}
                 onChange={(e) => setAssetSearch(e.target.value)}
-                placeholder="ค้นหาโมเดลใน Workspace…"
-                className="w-full rounded-xl border border-white/[0.08] bg-white/[0.03] pl-8 pr-3 py-1.5 text-[11px] text-white placeholder:text-zinc-500 focus:border-white/25 focus:outline-none"
+                placeholder="ค้นหาโมเดลหรือ Prompt…"
+                className="w-full rounded-xl border border-white/[0.08] bg-white/[0.04] pl-8 pr-3 py-1.5 text-[11px] text-white placeholder:text-zinc-500 focus:border-[#CCFF00]/40 focus:outline-none"
               />
+            </div>
+
+            <div className="grid grid-cols-4 gap-1 rounded-xl bg-white/[0.03] p-0.5 border border-white/[0.06]">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'starred', label: '★' },
+                  { id: 'text', label: 'Text' },
+                  { id: 'image', label: 'Img' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => setAssetFilter(f.id)}
+                  className={`rounded-lg py-1 text-[10px] font-medium transition cursor-pointer ${
+                    assetFilter === f.id
+                      ? 'bg-[#CCFF00] text-zinc-950 font-bold'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          {/* Scrollable Asset Cards */}
-          <div className="flex-1 overflow-y-auto px-3 py-2 space-y-1.5">
+          {/* Scrollable Asset Cards (List or 2-Col Grid) */}
+          <div className="flex-1 overflow-y-auto px-3 py-2">
             {filteredAssets.length === 0 ? (
               <div className="rounded-xl border border-dashed border-white/[0.1] p-6 text-center space-y-2 mt-2">
                 <Box className="w-6 h-6 text-zinc-600 mx-auto" />
                 <div className="text-xs font-medium text-zinc-400">
-                  {assets.length === 0 ? 'ยังไม่มีโมเดลใน Workspace นี้' : 'ไม่พบโมเดลที่ตรงกับคำค้นหา'}
+                  {assets.length === 0 ? 'ยังไม่มีโมเดลใน Workspace นี้' : 'ไม่พบโมเดลที่ตรงกับตัวกรอง'}
                 </div>
                 <p className="text-[11px] text-zinc-500 leading-relaxed">
-                  อัปโหลดภาพแล้วกด Generate หรือ Import .GLB เพื่อเริ่มต้น
+                  พิมพ์ Prompt, อัปโหลดภาพ หรือ Import .GLB เพื่อเริ่มต้น
                 </p>
               </div>
-            ) : (
-              filteredAssets.map((item) => {
-                const isSelected = activeAsset?.id === item.id;
-                return (
-                  <div
-                    key={item.id}
-                    onClick={() => setActiveAsset(item)}
-                    className={`group flex items-center gap-2.5 rounded-xl border p-2 cursor-pointer transition ${
-                      isSelected
-                        ? 'border-[#CCFF00]/45 bg-[#CCFF00]/[0.07]'
-                        : 'border-white/[0.05] bg-white/[0.02] hover:border-white/[0.14] hover:bg-white/[0.05]'
-                    }`}
-                  >
-                    <div className="w-11 h-11 shrink-0 rounded-lg bg-black/50 border border-white/[0.08] overflow-hidden flex items-center justify-center">
-                      {item.previewImageUrl ? (
-                        <img src={item.previewImageUrl} alt={item.name} className="w-full h-full object-cover" />
-                      ) : (
-                        <Box className="w-4 h-4 text-zinc-400" />
-                      )}
+            ) : assetViewMode === 'grid' ? (
+              <div className="grid grid-cols-2 gap-2">
+                {filteredAssets.map((item) => {
+                  const isSelected = activeAsset?.id === item.id;
+                  const isStarred = starredIds.includes(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => setActiveAsset(item)}
+                      className={`group relative rounded-xl border p-2 cursor-pointer transition flex flex-col gap-1.5 ${
+                        isSelected
+                          ? 'border-[#CCFF00]/55 bg-[#CCFF00]/[0.08]'
+                          : 'border-white/[0.07] bg-white/[0.03] hover:border-white/[0.18]'
+                      }`}
+                    >
+                      <div className="aspect-square w-full rounded-lg bg-black/45 border border-white/[0.08] overflow-hidden flex items-center justify-center relative">
+                        {item.previewImageUrl ? (
+                          <img src={item.previewImageUrl} alt={item.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <Box className="w-6 h-6 text-zinc-500" />
+                        )}
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleStarAsset(item.id);
+                          }}
+                          className={`absolute top-1.5 right-1.5 rounded-md p-1 backdrop-blur-md transition ${
+                            isStarred ? 'bg-black/70 text-[#CCFF00]' : 'opacity-0 group-hover:opacity-100 bg-black/60 text-zinc-300 hover:text-white'
+                          }`}
+                          title="Favorite"
+                        >
+                          <Star className={`w-3 h-3 ${isStarred ? 'fill-[#CCFF00]' : ''}`} />
+                        </button>
+                      </div>
+                      <div className="truncate text-[11px] font-medium text-white">{item.name}</div>
+                      <div className="text-[9px] font-mono text-zinc-400 truncate">{formatBytes(item.byteSize)}</div>
                     </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="truncate text-xs font-medium text-white">{item.name}</div>
-                      <div className="truncate text-[10px] text-zinc-400 mt-0.5">{item.engine}</div>
-                      <div className="text-[10px] font-mono text-zinc-500 mt-0.5">
-                        {formatBytes(item.byteSize)} {item.createdBy ? `· ${item.createdBy}` : ''}
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {filteredAssets.map((item) => {
+                  const isSelected = activeAsset?.id === item.id;
+                  const isStarred = starredIds.includes(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => setActiveAsset(item)}
+                      className={`group flex items-center gap-2.5 rounded-xl border p-2 cursor-pointer transition ${
+                        isSelected
+                          ? 'border-[#CCFF00]/45 bg-[#CCFF00]/[0.07]'
+                          : 'border-white/[0.06] bg-white/[0.025] hover:border-white/[0.16] hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <div className="w-11 h-11 shrink-0 rounded-lg bg-black/45 border border-white/[0.08] overflow-hidden flex items-center justify-center">
+                        {item.previewImageUrl ? (
+                          <img src={item.previewImageUrl} alt={item.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <Box className="w-4 h-4 text-zinc-400" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="truncate text-xs font-medium text-white">{item.name}</div>
+                        <div className="truncate text-[10px] text-zinc-400 mt-0.5">
+                          {item.prompt ? `"${item.prompt}"` : item.engine}
+                        </div>
+                        <div className="text-[10px] font-mono text-zinc-500 mt-0.5">
+                          {formatBytes(item.byteSize)} {item.createdBy ? `· ${item.createdBy}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleStarAsset(item.id);
+                          }}
+                          className={`rounded-md p-1 transition ${
+                            isStarred
+                              ? 'text-[#CCFF00]'
+                              : 'opacity-0 group-hover:opacity-100 text-zinc-400 hover:bg-white/[0.1] hover:text-white'
+                          }`}
+                          title="Favorite"
+                        >
+                          <Star className={`w-3 h-3 ${isStarred ? 'fill-[#CCFF00]' : ''}`} />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteAsset(item.id);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 rounded-md p-1 text-zinc-500 hover:bg-rose-500/20 hover:text-rose-400 transition"
+                          title="Delete Asset"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
                       </div>
                     </div>
-                    <div className="flex flex-col gap-0.5 opacity-0 group-hover:opacity-100 transition">
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleShareAsset(item);
-                        }}
-                        className="rounded-md p-1 text-zinc-400 hover:bg-white/[0.1] hover:text-white"
-                        title="Copy Share Link"
-                      >
-                        <Share2 className="w-3 h-3" />
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteAsset(item.id);
-                        }}
-                        className="rounded-md p-1 text-zinc-500 hover:bg-rose-500/20 hover:text-rose-400"
-                        title="Delete Asset"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })
+                  );
+                })}
+              </div>
             )}
           </div>
 
@@ -2111,6 +2347,15 @@ export default function App() {
         >
           <Grid3X3 className="w-3 h-3" />
           <span>{backdrop === 'dark' ? 'Dark' : backdrop === 'light_gray' ? 'Light' : 'Grid'}</span>
+        </button>
+
+        {/* 1-Click PNG Render Snapshot */}
+        <button
+          onClick={handleCapturePng}
+          className="flex items-center gap-1 rounded-xl px-2 py-1 text-[11px] font-medium text-zinc-400 hover:bg-white/[0.07] hover:text-white transition cursor-pointer shrink-0"
+          title="Capture Studio PNG Screenshot"
+        >
+          <Camera className="w-3.5 h-3.5" />
         </button>
       </div>
 

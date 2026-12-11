@@ -5,18 +5,23 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { sampleObject3DParticles } from '../lib/particleShapes';
-import type { BackdropTheme, CameraPreset, MeshStats, MotionMode, PbrTweaks, ShadingMode } from '../types';
+import type { BackdropTheme, CameraPreset, LightingPreset, MeshStats, MotionMode, PbrTweaks, ShadingMode } from '../types';
 
 export interface Viewport3DHandle {
   setCameraPreset: (preset: CameraPreset) => void;
   exportObjText: () => string | null;
   triggerParticleReconstruction: () => void;
+  capturePngDataUrl: () => string | null;
 }
 
 interface Viewport3DProps {
   modelUrl: string | null;
   shading: ShadingMode;
   backdrop: BackdropTheme;
+  lightingPreset?: LightingPreset;
+  lightRotation?: number;
+  envIntensity?: number;
+  showGrid?: boolean;
   autoRotate: boolean;
   motionMode?: MotionMode;
   activeClipIndex?: number;
@@ -25,6 +30,17 @@ interface Viewport3DProps {
   onLoadingChange?: (loading: boolean) => void;
   onAnimationClips?: (clipNames: string[]) => void;
 }
+
+const LIGHTING_PRESETS: Record<
+  LightingPreset,
+  { hemiSky: number; hemiGround: number; key: number; keyInt: number; fill: number; fillInt: number; rim: number; rimInt: number }
+> = {
+  acid_cyber: { hemiSky: 0xede9fe, hemiGround: 0x121118, key: 0xffffff, keyInt: 1.85, fill: 0xecfccb, fillInt: 0.85, rim: 0xa78bfa, rimInt: 1.75 },
+  studio_softbox: { hemiSky: 0xf8fafc, hemiGround: 0x18181b, key: 0xffffff, keyInt: 2.1, fill: 0xe2e8f0, fillInt: 1.05, rim: 0xf1f5f9, rimInt: 1.2 },
+  sunset_gold: { hemiSky: 0xfef3c7, hemiGround: 0x1e1b4b, key: 0xfbbf24, keyInt: 2.25, fill: 0xfda4af, fillInt: 0.9, rim: 0x818cf8, rimInt: 1.6 },
+  neon_tokyo: { hemiSky: 0xe0f2fe, hemiGround: 0x1f0a2b, key: 0x38bdf8, keyInt: 1.8, fill: 0xf472b6, fillInt: 1.35, rim: 0xc084fc, rimInt: 1.9 },
+  daylight: { hemiSky: 0xffffff, hemiGround: 0x64748b, key: 0xfffbeb, keyInt: 2.4, fill: 0xbae6fd, fillInt: 1.2, rim: 0xffffff, rimInt: 0.9 },
+};
 
 const BACKDROP_COLORS: Record<BackdropTheme, { bg: number; grid1: number; grid2: number }> = {
   dark: { bg: 0x060609, grid1: 0x262336, grid2: 0x13121c },
@@ -103,6 +119,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     modelUrl,
     shading,
     backdrop,
+    lightingPreset = 'acid_cyber',
+    lightRotation = 0,
+    envIntensity = 0.92,
+    showGrid = true,
     autoRotate,
     motionMode = 'off',
     activeClipIndex = 0,
@@ -119,6 +139,13 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const gridRef = useRef<THREE.GridHelper | null>(null);
+  const lightRigRef = useRef<{
+    group: THREE.Group;
+    hemi: THREE.HemisphereLight;
+    key: THREE.DirectionalLight;
+    fill: THREE.DirectionalLight;
+    rim: THREE.DirectionalLight;
+  } | null>(null);
   const modelGroupRef = useRef<THREE.Group | null>(null);
   const particlePointsRef = useRef<THREE.Points | null>(null);
   const particleUniformsRef = useRef<{
@@ -243,6 +270,14 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
       if (!particlePointsRef.current) rebuildMeshParticleCloud();
       reconstructStateRef.current = { active: true, progress: 0 };
     },
+    capturePngDataUrl() {
+      const renderer = rendererRef.current;
+      const scene = sceneRef.current;
+      const camera = cameraRef.current;
+      if (!renderer || !scene || !camera) return null;
+      renderer.render(scene, camera);
+      return renderer.domElement.toDataURL('image/png');
+    },
   }));
 
   // Initialize Three.js Studio Scene
@@ -286,8 +321,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     controls.maxDistance = 10;
     controlsRef.current = controls;
 
-    // Studio Lighting + Acid Lime & Ultraviolet Editorial Rim
-    scene.add(new THREE.HemisphereLight(0xede9fe, 0x121118, 0.88));
+    // Studio Lighting Rig (rotatable around 3D model in real time!)
+    const lightGroup = new THREE.Group();
+    scene.add(lightGroup);
+
+    const hemi = new THREE.HemisphereLight(0xede9fe, 0x121118, 0.88);
+    scene.add(hemi);
 
     const key = new THREE.DirectionalLight(0xffffff, 1.85);
     key.position.set(2.5, 4.4, 3.2);
@@ -302,15 +341,17 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     key.shadow.bias = -0.0004;
     key.shadow.normalBias = 0.02;
     key.shadow.radius = 3.5;
-    scene.add(key);
+    lightGroup.add(key);
 
     const fill = new THREE.DirectionalLight(0xecfccb, 0.85);
     fill.position.set(-3.0, 2.4, 2.2);
-    scene.add(fill);
+    lightGroup.add(fill);
 
     const rim = new THREE.DirectionalLight(0xa78bfa, 1.75);
     rim.position.set(0.0, 2.8, -3.5);
-    scene.add(rim);
+    lightGroup.add(rim);
+
+    lightRigRef.current = { group: lightGroup, hemi, key, fill, rim };
 
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(16, 16),
@@ -468,9 +509,34 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(function
     }
     const g = new THREE.GridHelper(6, 24, palette.grid1, palette.grid2);
     g.position.y = 0.001;
+    g.visible = showGrid;
     scene.add(g);
     gridRef.current = g;
   }, [backdrop]);
+
+  // Update Studio Lighting Preset, Rotation, Environment Intensity & Grid Visibility
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const rig = lightRigRef.current;
+    if (scene) {
+      scene.environmentIntensity = envIntensity;
+    }
+    if (rig) {
+      const cfg = LIGHTING_PRESETS[lightingPreset] || LIGHTING_PRESETS.acid_cyber;
+      rig.hemi.color.setHex(cfg.hemiSky);
+      rig.hemi.groundColor.setHex(cfg.hemiGround);
+      rig.key.color.setHex(cfg.key);
+      rig.key.intensity = cfg.keyInt;
+      rig.fill.color.setHex(cfg.fill);
+      rig.fill.intensity = cfg.fillInt;
+      rig.rim.color.setHex(cfg.rim);
+      rig.rim.intensity = cfg.rimInt;
+      rig.group.rotation.y = (lightRotation * Math.PI) / 180;
+    }
+    if (gridRef.current) {
+      gridRef.current.visible = showGrid;
+    }
+  }, [lightingPreset, lightRotation, envIntensity, showGrid]);
 
   // Load GLB Model + Embedded Animation Clips + Auto-build Particle Cloud
   useEffect(() => {

@@ -34,8 +34,8 @@ image = (
         "fast-simplification",
         "torch",
         "torchvision",
-        "diffusers",
-        "transformers",
+        "diffusers==0.31.0",
+        "transformers==4.46.3",
         "accelerate",
         "huggingface_hub",
     )

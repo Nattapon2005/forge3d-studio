@@ -133,10 +133,17 @@ export function SettingsModal({ config, onSave, onClose }: SettingsModalProps) {
                   className="w-full rounded-xl border border-white/[0.1] bg-black/40 px-3 py-2 text-xs text-white placeholder:text-zinc-600 focus:border-white/35 focus:outline-none"
                 />
               </div>
-              <p className="text-[11px] text-zinc-500 leading-relaxed">
-                อัปโหลด <code className="text-zinc-300 font-mono">workers/colab_free_worker.ipynb</code> ขึ้น Google Colab (T4 GPU ฟรี)
-                หรือรัน <code className="text-zinc-300 font-mono">modal deploy workers/modal_worker.py</code> แล้ววาง URL ที่นี่
-              </p>
+              <div className="rounded-xl border border-white/[0.08] bg-black/30 p-3 space-y-1.5 text-[11px] text-zinc-400 leading-relaxed">
+                <div className="font-semibold text-zinc-200">วิธีต่อ Google Colab GPU (ดูฉบับเต็มใน COLAB_SETUP.md):</div>
+                <ol className="list-decimal list-inside space-y-0.5">
+                  <li>อัปโหลด <code className="text-[#CCFF00] font-mono">workers/colab_free_worker.ipynb</code> ขึ้น Colab</li>
+                  <li>เลือก <strong className="text-zinc-200">L4 GPU + High-RAM</strong> (หรือ T4) → รัน Cell 1 → Restart session → รัน Cell 2</li>
+                  <li>ก๊อปลิงก์ <code className="text-zinc-200 font-mono">https://xxxx.trycloudflare.com</code> มาวางด้านบนแล้วกด Test</li>
+                </ol>
+                <div className="text-[10px] text-amber-300/90 pt-0.5">
+                  ⚠️ เลิกใช้แล้วอย่าลืมกด Runtime → Disconnect and delete runtime บน Colab เพื่อประหยัด Compute Units
+                </div>
+              </div>
             </div>
           )}
 

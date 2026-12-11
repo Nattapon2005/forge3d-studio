@@ -52,7 +52,7 @@ export async function initDatabase(rootDir) {
     ssl: sslEnabled ? { rejectUnauthorized: false } : undefined,
     max: 10,
     idleTimeoutMillis: 30000,
-    connectionTimeoutMillis: 6000,
+    connectionTimeoutMillis: 20000,
   });
 
   try {

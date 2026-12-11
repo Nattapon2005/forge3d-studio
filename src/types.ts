@@ -68,6 +68,7 @@ export interface WorkspaceInfo {
 
 export type ShadingMode = 'pbr' | 'clay' | 'wireframe' | 'normals' | 'particles';
 export type BackdropTheme = 'dark' | 'light_gray' | 'blueprint';
+export type LightingPreset = 'acid_cyber' | 'studio_softbox' | 'sunset_gold' | 'neon_tokyo' | 'daylight';
 export type CameraPreset = 'front' | 'side' | 'back' | 'three_quarter' | 'reset';
 export type MotionMode = 'off' | 'idle_breath' | 'holo_float' | 'clip';
 
