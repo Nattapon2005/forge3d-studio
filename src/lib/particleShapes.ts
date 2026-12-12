@@ -7,37 +7,42 @@ export interface ParticleShapeMeta {
   name: string;
   thaiCategory: string;
   subtitle: string;
+  glbUrl: string;
   palette: [string, string, string];
 }
 
 export const PARTICLE_SHAPES: ParticleShapeMeta[] = [
   {
     id: 'android',
-    name: 'Aegis Android',
-    thaiCategory: 'ตัวละคร · Cyber Character',
-    subtitle: 'Sculpted sci-fi humanoid armor bust with acid-lime holographic rings',
+    name: 'Cyber Helmet',
+    thaiCategory: 'Sci-Fi · PBR Hard-Surface',
+    subtitle: 'Battle-worn PBR helmet with metallic, normal & emissive maps',
+    glbUrl: '/models/DamagedHelmet.glb',
     palette: ['#ccff00', '#f4f4f5', '#a78bfa'],
   },
   {
     id: 'wolf',
-    name: 'Spirit Wolf',
-    thaiCategory: 'สัตว์ · 3D Wildlife',
-    subtitle: 'Full-body anatomical wolf sculpted from ultraviolet & acid-lime light',
-    palette: ['#a855f7', '#fafaf9', '#ccff00'],
+    name: 'Vintage Camera',
+    thaiCategory: 'กล้องฟิล์ม · Optical PBR',
+    subtitle: 'Photorealistic vintage bellows camera with brass hardware, leather & optical glass',
+    glbUrl: '/models/AntiqueCamera.glb',
+    palette: ['#f59e0b', '#e4e4e7', '#ccff00'],
   },
   {
     id: 'hypercar',
-    name: 'Valkyrie GT',
-    thaiCategory: 'สิ่งของ · Aero Hypercar',
-    subtitle: 'Aerodynamic sculpted chassis, glass canopy, lime blades & orchid lightbar',
+    name: 'Stride Shoe',
+    thaiCategory: 'สินค้า · PBR Footwear',
+    subtitle: 'Photorealistic running shoe with woven mesh & studio HDRI materials',
+    glbUrl: '/models/MaterialsVariantsShoe.glb',
     palette: ['#818cf8', '#ffffff', '#ccff00'],
   },
   {
     id: 'chronosphere',
-    name: 'Quantum Relic',
-    thaiCategory: 'วัตถุ · Architectural Artifact',
-    subtitle: 'Nested gyroscopic orbital rings, harmonic torus knot & crystal obelisks',
-    palette: ['#ccff00', '#e9d5ff', '#8b5cf6'],
+    name: 'Chronograph Watch',
+    thaiCategory: 'กลไก · Luxury Horology',
+    subtitle: 'Mechanical chronograph with sapphire glass, steel case & multi-part assembly',
+    glbUrl: '/models/ChronographWatch.glb',
+    palette: ['#ccff00', '#e9d5ff', '#f59e0b'],
   },
 ];
 

@@ -17,6 +17,8 @@ interface ParticleSceneProps {
   scrollProgressRef: React.MutableRefObject<number>;
   /** 0..1 reconstruction assembly amount (0 = cosmic nebula scatter, 1 = reconstructed 3D form) */
   assemblyTarget: number;
+  /** 0..1 multi-part exploded disassembly amount for solid .GLB meshes */
+  explodeAmount?: number;
   /** Increment to trigger an explode-and-reconstruct light wave */
   reconstructNonce: number;
   /** Enable interactive drag-to-orbit on canvas */
@@ -25,6 +27,8 @@ interface ParticleSceneProps {
   customGlbUrl?: string | null;
   /** Cross-fade assembled particles into solid HDRI-lit PBR .GLB mesh */
   revealSolidPbr?: boolean;
+  /** Optional callback for first-time GLB streaming state */
+  onLoadingChange?: (loading: boolean) => void;
 }
 
 const VERTEX_SHADER = /* glsl */ `
@@ -135,16 +139,20 @@ export function ParticleScene({
   particleCount,
   scrollProgressRef,
   assemblyTarget,
+  explodeAmount = 0,
   reconstructNonce,
   interactiveOrbit,
   customGlbUrl = null,
   revealSolidPbr = true,
+  onLoadingChange,
 }: ParticleSceneProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const currentShapeRef = useRef<ParticleShapeId>(shapeId);
   const assemblyTargetRef = useRef<number>(assemblyTarget);
+  const explodeTargetRef = useRef<number>(explodeAmount);
   const interactiveRef = useRef<boolean>(interactiveOrbit);
   const revealSolidRef = useRef<boolean>(revealSolidPbr);
+  const onLoadingChangeRef = useRef(onLoadingChange);
 
   // Refs to trigger morph / reconstruct / real GLB load without recreating WebGL context
   const apiRef = useRef<{
@@ -156,8 +164,10 @@ export function ParticleScene({
   } | null>(null);
 
   assemblyTargetRef.current = assemblyTarget;
+  explodeTargetRef.current = explodeAmount;
   interactiveRef.current = interactiveOrbit;
   revealSolidRef.current = revealSolidPbr;
+  onLoadingChangeRef.current = onLoadingChange;
 
   useEffect(() => {
     const container = mountRef.current;
@@ -182,8 +192,9 @@ export function ParticleScene({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.setClearColor(0x060609, 1);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.16;
     container.appendChild(renderer.domElement);
 
     // HDRI Studio Reflection Environment for photorealistic .GLB Solid PBR Reveal
@@ -192,27 +203,44 @@ export function ParticleScene({
     const roomEnv = new RoomEnvironment();
     const envRT = pmrem.fromScene(roomEnv, 0.04);
     scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.95;
+    scene.environmentIntensity = 1.18;
     roomEnv.dispose();
 
-    // 3-Point Editorial Lighting for solid .GLB reveal
-    scene.add(new THREE.HemisphereLight(0xede9fe, 0x101016, 0.75));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
-    keyLight.position.set(2.8, 3.8, 3.2);
+    // 3-Point Editorial Studio Lighting for solid .GLB reveal
+    scene.add(new THREE.HemisphereLight(0xf5f3ff, 0x101018, 0.85));
+    const keyLight = new THREE.DirectionalLight(0xfffaf2, 2.1);
+    keyLight.position.set(3.2, 4.2, 3.6);
     scene.add(keyLight);
-    const rimLight = new THREE.DirectionalLight(0xa78bfa, 1.45);
-    rimLight.position.set(-2.5, 2.2, -3.2);
+    const rimLight = new THREE.DirectionalLight(0xa78bfa, 1.55);
+    rimLight.position.set(-2.8, 2.4, -3.4);
     scene.add(rimLight);
-    const acidFill = new THREE.DirectionalLight(0xd9f99d, 0.65);
-    acidFill.position.set(2.2, -1.2, 2.0);
+    const acidFill = new THREE.DirectionalLight(0xd9f99d, 0.72);
+    acidFill.position.set(2.4, -1.2, 2.2);
     scene.add(acidFill);
 
-    // Container group for optional real .GLB mesh (synced with points transform!)
+    // Container group for real .GLB mesh (synced with points transform!)
     const solidGroup = new THREE.Group();
     solidGroup.visible = false;
     scene.add(solidGroup);
     let hasSolidGlb = false;
     let activeGlbReqId = 0;
+
+    interface ExplodePart {
+      node: THREE.Object3D;
+      basePos: THREE.Vector3;
+      dir: THREE.Vector3;
+    }
+    interface CachedGlbEntry {
+      root: THREE.Group;
+      animations: THREE.AnimationClip[];
+      cloud: ParticleCloud;
+      explodeParts: ExplodePart[];
+    }
+    const glbCache = new Map<string, CachedGlbEntry>();
+    let activeMixer: THREE.AnimationMixer | null = null;
+    let activeExplodeParts: ExplodePart[] = [];
+    let currentExplode = 0;
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -353,54 +381,158 @@ export function ParticleScene({
       morphToCloud(getParticleShapeCloud(nextId, particleCount));
     };
 
-    const clearSolidGlb = () => {
+    const detachSolidGlb = () => {
+      if (activeMixer) {
+        activeMixer.stopAllAction();
+        activeMixer = null;
+      }
+      for (const p of activeExplodeParts) {
+        p.node.position.copy(p.basePos);
+      }
+      activeExplodeParts = [];
       while (solidGroup.children.length > 0) {
-        const child = solidGroup.children[0];
-        solidGroup.remove(child);
+        solidGroup.remove(solidGroup.children[0]);
       }
       solidGroup.visible = false;
       hasSolidGlb = false;
     };
 
+    const disposeObject3D = (root: THREE.Object3D) => {
+      root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          mesh.geometry?.dispose();
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const mat of mats) {
+            if (!mat) continue;
+            for (const val of Object.values(mat)) {
+              if (val && typeof val === 'object' && 'isTexture' in val) {
+                (val as THREE.Texture).dispose();
+              }
+            }
+            mat.dispose();
+          }
+        }
+      });
+    };
+
+    const activateCachedGlb = (entry: CachedGlbEntry, triggerWave: boolean) => {
+      detachSolidGlb();
+      solidGroup.add(entry.root);
+      activeExplodeParts = entry.explodeParts;
+      hasSolidGlb = true;
+
+      if (entry.animations.length > 0 && !reducedMotion) {
+        activeMixer = new THREE.AnimationMixer(entry.root);
+        const preferred =
+          entry.animations.find((c) => /walk|survey|idle/i.test(c.name)) ??
+          entry.animations[0];
+        const action = activeMixer.clipAction(preferred);
+        action.play();
+      }
+
+      morphToCloud(entry.cloud);
+      if (triggerWave) {
+        currentAssembly = 0.0;
+        reconstructingWave = true;
+      }
+    };
+
+    const buildExplodeParts = (root: THREE.Group): ExplodePart[] => {
+      root.updateMatrixWorld(true);
+      const parts: ExplodePart[] = [];
+      const rootBox = new THREE.Box3().setFromObject(root);
+      const rootCenter = rootBox.getCenter(new THREE.Vector3());
+      const invScale = 1 / Math.max(0.001, root.scale.x);
+
+      let meshIdx = 0;
+      root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          const mBox = new THREE.Box3().setFromObject(mesh);
+          const mCenter = mBox.getCenter(new THREE.Vector3());
+          const dir = mCenter.clone().sub(rootCenter);
+          if (dir.lengthSq() < 0.0004) {
+            // Fallback radial direction if centered
+            const angle = meshIdx * 2.39996;
+            dir.set(Math.cos(angle) * 0.45, 0.35 + (meshIdx % 3) * 0.18, Math.sin(angle) * 0.45);
+          } else {
+            dir.normalize();
+          }
+          parts.push({
+            node: mesh,
+            basePos: mesh.position.clone(),
+            dir: dir.multiplyScalar(0.55 * invScale),
+          });
+          meshIdx += 1;
+        }
+      });
+      return parts;
+    };
+
+    const gltfLoader = new GLTFLoader();
+
     const loadCustomGlb = (url: string | null) => {
       activeGlbReqId += 1;
       const myReq = activeGlbReqId;
-      clearSolidGlb();
 
       if (!url) {
+        detachSolidGlb();
+        onLoadingChangeRef.current?.(false);
         morphToCloud(getParticleShapeCloud(currentShapeRef.current, particleCount));
         return;
       }
 
-      const loader = new GLTFLoader();
-      loader.load(
+      const cached = glbCache.get(url);
+      if (cached) {
+        onLoadingChangeRef.current?.(false);
+        activateCachedGlb(cached, false);
+        return;
+      }
+
+      onLoadingChangeRef.current?.(true);
+      gltfLoader.load(
         url,
         (gltf) => {
           if (myReq !== activeGlbReqId) return;
           const root = gltf.scene;
+
           const box = new THREE.Box3().setFromObject(root);
           const sz = new THREE.Vector3();
           box.getSize(sz);
           const maxDim = Math.max(sz.x, sz.y, sz.z, 0.001);
-          root.scale.setScalar(2.35 / maxDim);
+          root.scale.setScalar(2.42 / maxDim);
 
           const box2 = new THREE.Box3().setFromObject(root);
           const center2 = new THREE.Vector3();
           box2.getCenter(center2);
           root.position.set(-center2.x, -center2.y, -center2.z);
 
-          // Sample UV-textured surface particles BEFORE moving solidGroup
+          // Sample UV-textured surface particles BEFORE attaching to solidGroup
           const sampled = sampleObject3DParticles(root, particleCount);
+          const explodeParts = buildExplodeParts(root);
 
-          solidGroup.add(root);
-          hasSolidGlb = true;
-          morphToCloud(sampled);
-          currentAssembly = 0.0;
-          reconstructingWave = true;
+          const entry: CachedGlbEntry = {
+            root,
+            animations: gltf.animations ?? [],
+            cloud: sampled,
+            explodeParts,
+          };
+          // Cache static asset URLs (skip blob URLs to avoid retaining dropped user files)
+          if (!url.startsWith('blob:')) {
+            glbCache.set(url, entry);
+          }
+
+          onLoadingChangeRef.current?.(false);
+          activateCachedGlb(entry, true);
         },
         undefined,
         (err) => {
+          if (myReq !== activeGlbReqId) return;
           console.error('Landing GLB load error:', err);
+          onLoadingChangeRef.current?.(false);
+          detachSolidGlb();
+          morphToCloud(getParticleShapeCloud(currentShapeRef.current, particleCount));
         },
       );
     };
@@ -479,16 +611,11 @@ export function ParticleScene({
 
       const sp = scrollProgressRef.current; // 0..1 smooth-damped scroll progress
 
-      // Scroll-driven spatial choreography
-      // 0.00 (Hero Android): object sits slightly right (+0.85 X) so hero text is clean on left
-      // 0.30 (Spirit Wolf): sweeps across to left (-0.75 X) with dynamic side-angle camera
-      // 0.60 (Hypercar): sweeps right (+0.72 X), lower automotive hero angle
-      // 0.88 (Sandbox / Final): centered (0 X) for full showcase & interactive inspection
       let targetX = 0.82;
       let targetY = 0.0;
       let camZ = 4.35;
       let camY = 0.25;
-      let baseYaw = elapsed * 0.24;
+      const baseYaw = reducedMotion ? 0.35 : elapsed * 0.24;
 
       if (sp < 0.32) {
         const k = sp / 0.32;
@@ -510,28 +637,35 @@ export function ParticleScene({
         camZ = THREE.MathUtils.lerp(4.15, 4.5, s);
         camY = THREE.MathUtils.lerp(0.42, 0.35, s);
       }
-
-      // Responsive centering on narrow mobile screens
       if (window.innerWidth < 900) targetX = 0;
 
       desiredObjOffset.set(targetX, targetY, 0);
       points.position.lerp(desiredObjOffset, Math.min(1, dt * 4.5));
-      floorRing.position.x = points.position.x;
-
-      // Smooth orbital rotation + scroll twist + gentle mouse parallax
       points.rotation.y = baseYaw + sp * Math.PI * 2.2 + mouseSmooth.x * 0.28;
       points.rotation.x = mouseSmooth.y * 0.14;
+
+      floorRing.position.x = points.position.x;
       stars.rotation.y = elapsed * 0.025 + sp * 0.4;
       floorRing.rotation.z = elapsed * 0.18;
+
+      if (activeMixer) {
+        activeMixer.update(dt);
+      }
+      currentExplode += (explodeTargetRef.current - currentExplode) * Math.min(1, dt * 6.5);
+      if (activeExplodeParts.length > 1) {
+        for (const p of activeExplodeParts) {
+          p.node.position.copy(p.basePos).addScaledVector(p.dir, currentExplode);
+        }
+      }
 
       // Sync real .GLB solid mesh & perform smooth Particle-to-Solid PBR Crossfade!
       if (hasSolidGlb && revealSolidRef.current) {
         solidGroup.position.copy(points.position);
         solidGroup.rotation.copy(points.rotation);
         const ready = Math.min(currentAssembly, morphProgress);
-        const showSolid = ready > 0.78;
+        const showSolid = ready > 0.72;
         solidGroup.visible = showSolid;
-        const fadeOut = ready > 0.80 ? Math.max(0.08, 1.0 - (ready - 0.80) / 0.18) : 1.0;
+        const fadeOut = ready > 0.75 ? Math.max(0.06, 1.0 - (ready - 0.75) / 0.20) : 1.0;
         uniforms.uOpacity.value = fadeOut;
       } else {
         solidGroup.visible = false;
@@ -556,7 +690,11 @@ export function ParticleScene({
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('resize', onResize);
       controls.dispose();
-      clearSolidGlb();
+      detachSolidGlb();
+      for (const entry of glbCache.values()) {
+        disposeObject3D(entry.root);
+      }
+      glbCache.clear();
       envRT.dispose();
       pmrem.dispose();
       geometry.dispose();

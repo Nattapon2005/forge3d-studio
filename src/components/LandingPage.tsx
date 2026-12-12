@@ -29,8 +29,8 @@ interface LandingPageProps {
 
 const CHAPTERS = [
   { id: 'hero', label: 'Overview', shape: 'android' as ParticleShapeId, scrollAt: 0.0 },
-  { id: 'wildlife', label: 'Organic', shape: 'wolf' as ParticleShapeId, scrollAt: 0.31 },
-  { id: 'industrial', label: 'Hard-Surface', shape: 'hypercar' as ParticleShapeId, scrollAt: 0.62 },
+  { id: 'wildlife', label: 'Optics', shape: 'wolf' as ParticleShapeId, scrollAt: 0.31 },
+  { id: 'industrial', label: 'Footwear', shape: 'hypercar' as ParticleShapeId, scrollAt: 0.62 },
   { id: 'lab', label: 'Playground', shape: 'chronosphere' as ParticleShapeId, scrollAt: 0.92 },
 ];
 
@@ -47,11 +47,14 @@ export function LandingPage({ onEnterStudio, onOpenAuth, user, assets }: Landing
   const [revealSolidPbr, setRevealSolidPbr] = useState<boolean>(true);
   const [particleCount, setParticleCount] = useState<number>(60000);
   const [assemblyTarget, setAssemblyTarget] = useState<number>(1.0);
+  const [explodeAmount, setExplodeAmount] = useState<number>(0.0);
   const [reconstructNonce, setReconstructNonce] = useState<number>(0);
   const [interactiveOrbit, setInteractiveOrbit] = useState<boolean>(false);
+  const [modelLoading, setModelLoading] = useState<boolean>(false);
 
   const activeShape: ParticleShapeId = manualShape ?? CHAPTERS[activeChapter].shape;
   const activeMeta = PARTICLE_SHAPES.find((s) => s.id === activeShape) || PARTICLE_SHAPES[0];
+  const activeGlbUrl = customGlb?.url ?? activeMeta.glbUrl;
 
   const handleLoadLocalGlb = (file: File | undefined) => {
     if (!file) return;
@@ -161,10 +164,12 @@ export function LandingPage({ onEnterStudio, onOpenAuth, user, assets }: Landing
         particleCount={particleCount}
         scrollProgressRef={scrollProgressRef}
         assemblyTarget={assemblyTarget}
+        explodeAmount={explodeAmount}
         reconstructNonce={reconstructNonce}
         interactiveOrbit={interactiveOrbit}
-        customGlbUrl={customGlb?.url ?? null}
+        customGlbUrl={activeGlbUrl}
         revealSolidPbr={revealSolidPbr}
+        onLoadingChange={setModelLoading}
       />
 
       <input
@@ -352,11 +357,11 @@ export function LandingPage({ onEnterStudio, onOpenAuth, user, assets }: Landing
               activeChapter === 1 ? 'opacity-100 translate-y-0' : 'opacity-60 translate-y-5'
             }`}
           >
-            <span className="inline-block text-xs font-medium text-[#CCFF00]">Organic &amp; Wildlife</span>
+            <span className="inline-block text-xs font-medium text-[#CCFF00]">Optics &amp; Craft PBR</span>
 
             <h2 className="font-display text-3xl sm:text-4xl font-bold tracking-[-0.03em] text-white leading-[1.08]">
-              Living Anatomy,
-              <span className="block text-zinc-400">Woven in Motion.</span>
+              True Materials,
+              <span className="block text-zinc-400">Built in 3D Detail.</span>
             </h2>
 
             <p className="text-sm text-zinc-400 leading-relaxed">
@@ -426,11 +431,16 @@ export function LandingPage({ onEnterStudio, onOpenAuth, user, assets }: Landing
             <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h3 className="font-display text-base font-semibold text-white">Interactive Particle Playground</h3>
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-display text-base font-semibold text-white">Interactive 3D Showcase</h3>
+                    {modelLoading && (
+                      <span className="text-[11px] font-mono text-[#CCFF00] animate-pulse">Streaming .GLB…</span>
+                    )}
+                  </div>
                   <p className="text-xs text-zinc-400 mt-0.5">
                     {customGlb
                       ? `Real .GLB Loaded: ${customGlb.name} — UV Texture Particles → HDRI Solid PBR Reveal`
-                      : activeMeta.subtitle}
+                      : `${activeMeta.name} (.GLB) — ${activeMeta.subtitle}`}
                   </p>
                 </div>
 
@@ -442,19 +452,17 @@ export function LandingPage({ onEnterStudio, onOpenAuth, user, assets }: Landing
                     <Upload className="w-3.5 h-3.5 text-[#CCFF00]" />
                     <span>Load .GLB</span>
                   </button>
-                  {customGlb && (
-                    <button
-                      onClick={() => setRevealSolidPbr((v) => !v)}
-                      className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
-                        revealSolidPbr
-                          ? 'border-[#CCFF00]/60 bg-[#CCFF00]/15 text-[#CCFF00]'
-                          : 'border-white/10 bg-white/[0.04] text-zinc-300 hover:text-white'
-                      }`}
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      <span>{revealSolidPbr ? 'Solid PBR: ON' : 'Particles Only'}</span>
-                    </button>
-                  )}
+                  <button
+                    onClick={() => setRevealSolidPbr((v) => !v)}
+                    className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                      revealSolidPbr
+                        ? 'border-[#CCFF00]/60 bg-[#CCFF00]/15 text-[#CCFF00]'
+                        : 'border-white/10 bg-white/[0.04] text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>{revealSolidPbr ? 'Solid PBR: ON' : 'Particles Only'}</span>
+                  </button>
                   <button
                     onClick={() => setInteractiveOrbit((v) => !v)}
                     className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition cursor-pointer ${
@@ -533,8 +541,8 @@ export function LandingPage({ onEnterStudio, onOpenAuth, user, assets }: Landing
                 </div>
               )}
 
-              {/* Assembly Slider & Density */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 items-center">
+              {/* Assembly Slider, Explode Disassembly Slider & Density */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1 items-center">
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-zinc-300 flex items-center gap-1.5">
@@ -550,6 +558,25 @@ export function LandingPage({ onEnterStudio, onOpenAuth, user, assets }: Landing
                     step={0.01}
                     value={assemblyTarget}
                     onChange={(e) => setAssemblyTarget(Number(e.target.value))}
+                    className="w-full studio-slider"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-zinc-300 flex items-center gap-1.5">
+                      <Layers className="w-3.5 h-3.5 text-violet-300" />
+                      <span>Explode Parts</span>
+                    </span>
+                    <span className="font-mono text-xs text-violet-300">{Math.round(explodeAmount * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={explodeAmount}
+                    onChange={(e) => setExplodeAmount(Number(e.target.value))}
                     className="w-full studio-slider"
                   />
                 </div>
