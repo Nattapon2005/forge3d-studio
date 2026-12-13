@@ -293,7 +293,9 @@ export function ColabControlPopover({
 
         {/* Footer */}
         <div className="border-t border-white/[0.08] px-4 py-2.5 flex items-center justify-between bg-black/20">
-          <span className="text-[10px] text-zinc-500">Auto-Idle Shutdown: 20 min</span>
+          <span className="text-[10px] text-zinc-500">
+            Auto-Idle Shutdown: {gpuStatus.idleTimeoutMinutes ?? 60} min
+          </span>
           <button
             onClick={() => {
               onClose();

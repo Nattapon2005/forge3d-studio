@@ -50,6 +50,7 @@ import { TeamModal, computeHunterProfile } from './components/TeamModal';
 import { ShareView } from './components/ShareView';
 import { BillingModal } from './components/BillingModal';
 import { ColabControlPopover, type LiveGpuStatus } from './components/ColabControlPopover';
+import { GeneratingOverlay } from './components/GeneratingOverlay';
 import type {
   BackdropTheme,
   CameraPreset,
@@ -541,6 +542,8 @@ export default function App() {
     setActiveJob(jobList[0]);
     const pendingIds = new Set(jobList.map((j) => j.id));
     let activatedFirst = false;
+    let succeededCount = 0;
+    let lastError = '';
 
     const pollId = window.setInterval(async () => {
       try {
@@ -553,6 +556,7 @@ export default function App() {
           }
           if (jd.job.status === 'completed' && jd.job.asset) {
             pendingIds.delete(jid);
+            succeededCount += 1;
             setAssets((prev) => [jd.job.asset, ...prev.filter((a) => a.id !== jd.job.asset.id)]);
             if (!activatedFirst) {
               activatedFirst = true;
@@ -561,17 +565,22 @@ export default function App() {
             }
           } else if (jd.job.status === 'failed') {
             pendingIds.delete(jid);
-            notify('err', jd.job.error || 'Generation failed');
+            lastError = jd.job.error || 'Generation failed';
           }
         }
         if (pendingIds.size === 0) {
           window.clearInterval(pollId);
-          notify(
-            'ok',
-            jobList.length > 1
-              ? `สร้างโมเดลครบ ${jobList.length} เวอร์ชันแล้ว! กดสลับดูใน Assets ด้านขวาได้เลย`
-              : `สร้างโมเดลสำเร็จ! พร้อมทำ Particle Reconstruct, AI Re-Paint และส่งออกฟรี`,
-          );
+          refreshWallet();
+          if (succeededCount > 0) {
+            notify(
+              'ok',
+              jobList.length > 1
+                ? `สร้างโมเดลสำเร็จ ${succeededCount}/${jobList.length} เวอร์ชัน! กดดูใน Assets ด้านขวาได้เลย`
+                : `สร้างโมเดลสำเร็จ! พร้อมทำ Particle Reconstruct, AI Re-Paint และส่งออกฟรี`,
+            );
+          } else {
+            notify('err', lastError || 'สร้างโมเดลไม่สำเร็จ กรุณาลองโหมด Draft Fast หรือเช็ค Log ใน Colab');
+          }
         }
       } catch {
         window.clearInterval(pollId);
@@ -1007,8 +1016,15 @@ export default function App() {
       {/* Subtle top/bottom vignette for floating chrome legibility */}
       <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/40 to-transparent z-10" />
 
+      {/* Center Tripo-Style 3D Particle Logo Generating Overlay */}
+      <AnimatePresence>
+        {activeJob && (activeJob.status === 'queued' || activeJob.status === 'processing') && (
+          <GeneratingOverlay job={activeJob} gpuName={gpuStatus.gpuName} />
+        )}
+      </AnimatePresence>
+
       {/* Center Mesh Loading Pill */}
-      {modelLoading && (
+      {modelLoading && !(activeJob && (activeJob.status === 'queued' || activeJob.status === 'processing')) && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
           <div className="glass-pill rounded-full px-4 py-2 text-xs text-zinc-200 flex items-center gap-2">
             <RotateCw className="w-3.5 h-3.5 animate-spin text-white" />
@@ -2265,7 +2281,27 @@ export default function App() {
           </div>
 
           {/* Scrollable Asset Cards (List or 2-Col Grid) */}
-          <div className="flex-1 overflow-y-auto px-3 py-2">
+          <div className="flex-1 overflow-y-auto px-3 py-2 space-y-2">
+            {/* Live Generating Placeholder Card (Tripo-style) */}
+            {activeJob && (activeJob.status === 'queued' || activeJob.status === 'processing') && (
+              <div className="rounded-xl border border-[#CCFF00]/45 bg-gradient-to-br from-violet-500/[0.14] via-black/60 to-[#CCFF00]/[0.08] p-2.5 space-y-2 shadow-[0_0_24px_rgba(204,255,0,0.12)]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-[11px] font-semibold text-white">
+                    <Sparkles className="w-3.5 h-3.5 text-[#CCFF00] animate-pulse" />
+                    Generating…
+                  </span>
+                  <span className="font-mono text-[10px] font-bold text-[#CCFF00]">{activeJob.progress}%</span>
+                </div>
+                <div className="h-1 w-full rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-violet-400 to-[#CCFF00] transition-all duration-300"
+                    style={{ width: `${Math.max(8, activeJob.progress)}%` }}
+                  />
+                </div>
+                <div className="text-[10px] text-zinc-400 truncate">{activeJob.stage}</div>
+              </div>
+            )}
+
             {filteredAssets.length === 0 ? (
               <div className="rounded-xl border border-dashed border-white/[0.1] p-6 text-center space-y-2 mt-2">
                 <Box className="w-6 h-6 text-zinc-600 mx-auto" />

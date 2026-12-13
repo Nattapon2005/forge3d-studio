@@ -759,48 +759,90 @@ app.post('/api/generate/text', async (req, res) => {
     jobs.set(jobId, job);
     createdJobs.push(job);
 
-    runTextGenerationJob(job).catch((err) => {
+    runTextGenerationJob(job).catch(async (err) => {
       job.status = 'failed';
       job.error = err?.message || String(err);
       job.stage = 'Text-to-3D generation failed';
+      console.error(`[TEXT JOB FAILED ${job.id}]`, job.error);
+      if (costPer > 0) {
+        await billingStore.refundCredits(ownerKey, costPer, `Refund: Text-to-3D failed (${job.id})`).catch(() => {});
+      }
     });
   }
 
   res.json({ ok: true, job: createdJobs[0], jobs: createdJobs, charged: totalCost });
 });
 
+function startSmoothProgressTicker(job, stages) {
+  let pct = 2;
+  job.progress = pct;
+  job.stage = stages[0][1];
+  const timer = setInterval(() => {
+    if (job.status !== 'processing') {
+      clearInterval(timer);
+      return;
+    }
+    const step = pct < 35 ? 3 : pct < 70 ? 2 : 1;
+    pct = Math.min(94, pct + step);
+    job.progress = pct;
+    for (let i = stages.length - 1; i >= 0; i--) {
+      if (pct >= stages[i][0]) {
+        job.stage = stages[i][1];
+        break;
+      }
+    }
+  }, 550);
+  return () => clearInterval(timer);
+}
+
 async function runTextGenerationJob(job) {
   const cfg = await readJson(CONFIG_DB, DEFAULT_CONFIG);
   const outFilename = `${job.id}.glb`;
   const outPath = path.join(MODELS_DIR, outFilename);
   job.status = 'processing';
+  job.progress = 2;
 
   let glbBuffer;
   if (cfg.workerMode !== 'demo' && cfg.workerUrl) {
-    job.progress = 26;
-    job.stage = `Generating concept view & 3D mesh from prompt on ${cfg.workerMode.toUpperCase()} GPU...`;
+    const stopTicker = startSmoothProgressTicker(job, [
+      [2, `Connecting to ${cfg.workerMode.toUpperCase()} GPU worker...`],
+      [14, `Encoding prompt ("${job.prompt.slice(0, 28)}…") & ${job.artStyle} concept...`],
+      [36, `Sculpting 3D ${job.topology} geometry on GPU (${(job.polycount / 1000).toFixed(0)}k tris)...`],
+      [72, `Refining surface detail & ${job.textureRes.toUpperCase()} PBR materials...`],
+      [88, `Finalizing & packing binary .GLB mesh...`],
+    ]);
 
-    const form = new FormData();
-    form.append('prompt', job.prompt);
-    form.append('negative_prompt', job.negativePrompt || '');
-    form.append('art_style', job.artStyle);
-    form.append('pose', job.pose);
-    form.append('seed', String(job.seed));
-    form.append('texture_res', job.textureRes);
-    form.append('delight', String(job.delight));
-    form.append('engine', job.engine);
-    form.append('quality', job.quality);
-    form.append('polycount', String(job.polycount));
-    form.append('topology', job.topology);
-    form.append('symmetry', String(job.symmetry));
+    try {
+      const buildTextForm = (q) => {
+        const form = new FormData();
+        form.append('prompt', job.prompt);
+        form.append('negative_prompt', job.negativePrompt || '');
+        form.append('art_style', job.artStyle);
+        form.append('pose', job.pose);
+        form.append('seed', String(job.seed));
+        form.append('texture_res', job.textureRes);
+        form.append('delight', String(job.delight));
+        form.append('engine', job.engine);
+        form.append('quality', q);
+        form.append('polycount', String(job.polycount));
+        form.append('topology', job.topology);
+        form.append('symmetry', String(job.symmetry));
+        return form;
+      };
 
-    const headers = cfg.workerApiKey ? { Authorization: `Bearer ${cfg.workerApiKey}` } : {};
-    job.progress = 58;
-    job.stage = `Sculpting ${job.artStyle} geometry + ${job.textureRes.toUpperCase()} PBR textures on GPU...`;
-
-    const resp = await fetch(`${cfg.workerUrl}/generate-text`, { method: 'POST', headers, body: form });
-    if (!resp.ok) throw new Error(`GPU Worker error (${resp.status}): ${(await resp.text()).slice(0, 240)}`);
-    glbBuffer = Buffer.from(await resp.arrayBuffer());
+      const headers = cfg.workerApiKey ? { Authorization: `Bearer ${cfg.workerApiKey}` } : {};
+      let resp = await fetch(`${cfg.workerUrl}/generate-text`, { method: 'POST', headers, body: buildTextForm(job.quality) });
+      if (resp.status >= 500 && job.quality === 'hd_pbr') {
+        console.warn(`[TEXT JOB ${job.id}] Worker returned ${resp.status} on hd_pbr — retrying automatically with draft shape mesh...`);
+        job.stage = 'Colab Paint unavailable — sculpting clean 3D shape mesh...';
+        job.quality = 'draft';
+        resp = await fetch(`${cfg.workerUrl}/generate-text`, { method: 'POST', headers, body: buildTextForm('draft') });
+      }
+      if (!resp.ok) throw new Error(`GPU Worker error (${resp.status}): ${(await resp.text()).slice(0, 240)}`);
+      glbBuffer = Buffer.from(await resp.arrayBuffer());
+    } finally {
+      stopTicker();
+    }
   } else {
     const steps = [
       [28, `Synthesizing "${job.artStyle}" concept from prompt (seed ${job.seed})...`],
@@ -917,10 +959,14 @@ app.post(
     };
     jobs.set(jobId, job);
 
-    runGenerationJob(job, savedPaths).catch((err) => {
+    runGenerationJob(job, savedPaths).catch(async (err) => {
       job.status = 'failed';
       job.error = err?.message || String(err);
       job.stage = 'Generation failed';
+      console.error(`[IMG JOB FAILED ${job.id}]`, job.error);
+      if (cost > 0) {
+        await billingStore.refundCredits(ownerKey, cost, `Refund: Image-to-3D failed (${job.id})`).catch(() => {});
+      }
     });
 
     res.json({ ok: true, job, charged: cost });
@@ -941,28 +987,44 @@ async function runGenerationJob(job, viewPaths) {
 
   let glbBuffer;
   if (cfg.workerMode !== 'demo' && cfg.workerUrl) {
-    job.progress = 24;
-    job.stage = `Dispatching ${viewPaths.length} view(s) to ${cfg.workerMode.toUpperCase()} GPU (${job.engine})...`;
+    const stopTicker = startSmoothProgressTicker(job, [
+      [2, `Uploading ${viewPaths.length} view(s) to ${cfg.workerMode.toUpperCase()} GPU...`],
+      [18, `Isolating subject & encoding reference geometry (${job.engine})...`],
+      [40, `Sculpting 3D mesh on GPU (${(job.polycount / 1000).toFixed(0)}k tris)...`],
+      [74, `Optimizing topology & surface normals...`],
+      [90, `Packing binary .GLB asset...`],
+    ]);
 
-    const form = new FormData();
-    form.append('image', new Blob([await fs.readFile(viewPaths[0])]), path.basename(viewPaths[0]));
-    for (const vp of viewPaths) {
-      form.append('views', new Blob([await fs.readFile(vp)]), path.basename(vp));
+    try {
+      const rawBuffers = await Promise.all(viewPaths.map((vp) => fs.readFile(vp)));
+      const buildImgForm = (q) => {
+        const form = new FormData();
+        form.append('image', new Blob([rawBuffers[0]]), path.basename(viewPaths[0]));
+        for (let i = 0; i < viewPaths.length; i++) {
+          form.append('views', new Blob([rawBuffers[i]]), path.basename(viewPaths[i]));
+        }
+        form.append('engine', job.engine);
+        form.append('quality', q);
+        form.append('polycount', String(job.polycount));
+        form.append('topology', job.topology);
+        form.append('symmetry', String(job.symmetry));
+        form.append('remove_bg', String(job.removeBg));
+        return form;
+      };
+
+      const headers = cfg.workerApiKey ? { Authorization: `Bearer ${cfg.workerApiKey}` } : {};
+      let resp = await fetch(`${cfg.workerUrl}/generate`, { method: 'POST', headers, body: buildImgForm(job.quality) });
+      if (resp.status >= 500 && job.quality === 'hd_pbr') {
+        console.warn(`[IMG JOB ${job.id}] Worker returned ${resp.status} on hd_pbr — retrying automatically with draft shape mesh...`);
+        job.stage = 'Colab Paint unavailable — sculpting clean 3D shape mesh...';
+        job.quality = 'draft';
+        resp = await fetch(`${cfg.workerUrl}/generate`, { method: 'POST', headers, body: buildImgForm('draft') });
+      }
+      if (!resp.ok) throw new Error(`GPU Worker error (${resp.status}): ${(await resp.text()).slice(0, 240)}`);
+      glbBuffer = Buffer.from(await resp.arrayBuffer());
+    } finally {
+      stopTicker();
     }
-    form.append('engine', job.engine);
-    form.append('quality', job.quality);
-    form.append('polycount', String(job.polycount));
-    form.append('topology', job.topology);
-    form.append('symmetry', String(job.symmetry));
-    form.append('remove_bg', String(job.removeBg));
-
-    const headers = cfg.workerApiKey ? { Authorization: `Bearer ${cfg.workerApiKey}` } : {};
-    job.progress = 55;
-    job.stage = `Synthesizing 3D mesh + Auto-Retopo (${(job.polycount / 1000).toFixed(0)}k) & PBR on remote GPU...`;
-
-    const resp = await fetch(`${cfg.workerUrl}/generate`, { method: 'POST', headers, body: form });
-    if (!resp.ok) throw new Error(`GPU Worker error (${resp.status}): ${(await resp.text()).slice(0, 240)}`);
-    glbBuffer = Buffer.from(await resp.arrayBuffer());
   } else {
     const steps = [
       [28, `Removing background on ${viewPaths.length} view(s)...`],

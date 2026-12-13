@@ -197,6 +197,39 @@ export class BillingStore {
     return { ok: true, charged: amount, balance: db.wallets[ownerKey].balance };
   }
 
+  async refundCredits(ownerKey = 'guest', amount = 0, reason = 'Refund: Generation failed') {
+    if (amount <= 0) return { ok: true, refunded: 0 };
+
+    if (this.pool) {
+      await this._ensurePgWallet(ownerKey);
+      const upd = await this.pool.query(
+        `UPDATE wallets SET balance = balance + $1, updated_at = NOW() WHERE owner_key = $2 RETURNING balance`,
+        [amount, ownerKey],
+      );
+      await this.pool.query(
+        `INSERT INTO credit_ledger (id, owner_key, delta, reason) VALUES ($1, $2, $3, $4)`,
+        [`tx_${crypto.randomUUID().slice(0, 8)}`, ownerKey, amount, reason],
+      );
+      return { ok: true, refunded: amount, balance: Number(upd.rows[0]?.balance ?? 0) };
+    }
+
+    const db = await this._read();
+    if (!db.wallets[ownerKey]) {
+      db.wallets[ownerKey] = { ownerKey, balance: 100, updatedAt: new Date().toISOString() };
+    }
+    db.wallets[ownerKey].balance += amount;
+    db.wallets[ownerKey].updatedAt = new Date().toISOString();
+    db.ledger.unshift({
+      id: `tx_${crypto.randomUUID().slice(0, 8)}`,
+      ownerKey,
+      delta: amount,
+      reason,
+      createdAt: new Date().toISOString(),
+    });
+    await this._write(db);
+    return { ok: true, refunded: amount, balance: db.wallets[ownerKey].balance };
+  }
+
   async createTopUpOrder({ ownerKey = 'guest', packageId, method = 'promptpay' }) {
     const pkg = CREDIT_PACKAGES.find((p) => p.id === packageId);
     if (!pkg) throw new Error('Invalid credit package');
