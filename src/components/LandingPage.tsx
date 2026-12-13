@@ -220,18 +220,30 @@ export function LandingPage({ onEnterStudio, onOpenAuth, user, assets }: Landing
         <div className="pointer-events-auto flex items-center gap-2">
           <button
             onClick={onOpenAuth}
-            className="flex items-center gap-2 glass-pill hover:bg-white/[0.12] rounded-full px-3.5 py-2 text-xs font-medium text-zinc-100 transition cursor-pointer"
+            className={`flex items-center gap-2 rounded-full text-xs font-medium transition cursor-pointer ${
+              user
+                ? 'pl-1.5 pr-3.5 py-1.5 glass-pill border-violet-400/35 bg-gradient-to-r from-violet-500/20 to-[#CCFF00]/10 hover:from-violet-500/30 text-white shadow-[0_0_22px_rgba(139,92,246,0.3)]'
+                : 'px-3.5 py-2 glass-pill hover:bg-white/[0.12] text-zinc-100'
+            }`}
           >
             {user ? (
               <>
-                {user.avatarUrl ? (
-                  <img src={user.avatarUrl} alt={user.username} className="w-4 h-4 rounded-full object-cover" />
-                ) : (
-                  <span className="w-4 h-4 rounded-full bg-[#CCFF00]/25 text-[#CCFF00] text-[10px] font-bold flex items-center justify-center">
-                    {user.username.slice(0, 1).toUpperCase()}
+                <span className="relative w-5 h-5 shrink-0 flex items-center justify-center">
+                  <span className="solo-avatar-ring absolute inset-0 rounded-full" />
+                  <span className="relative w-[17px] h-[17px] rounded-full bg-[#090a12] overflow-hidden flex items-center justify-center">
+                    {user.avatarUrl ? (
+                      <img src={user.avatarUrl} alt={user.username} className="w-full h-full object-cover" />
+                    ) : (
+                      <span className="text-[9px] font-bold text-[#CCFF00]">
+                        {user.username.slice(0, 1).toUpperCase()}
+                      </span>
+                    )}
                   </span>
-                )}
+                </span>
                 <span className="max-w-[100px] truncate">{user.username}</span>
+                <span className="rounded-full bg-violet-500/25 border border-violet-400/35 px-1.5 py-0.5 text-[9px] font-mono font-bold text-[#CCFF00]">
+                  STATUS
+                </span>
               </>
             ) : (
               <>

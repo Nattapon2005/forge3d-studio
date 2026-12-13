@@ -52,6 +52,7 @@ const DEFAULT_CONFIG = {
   workerMode: 'demo',
   workerUrl: process.env.FORGE3D_WORKER_URL || '',
   workerApiKey: process.env.FORGE3D_WORKER_API_KEY || '',
+  colabNotebookUrl: process.env.FORGE3D_COLAB_URL || 'https://colab.research.google.com/',
   blenderHost: process.env.FORGE3D_BLENDER_HOST || '127.0.0.1',
   blenderPort: Number(process.env.FORGE3D_BLENDER_PORT || 9876),
 };
@@ -173,6 +174,42 @@ app.post('/api/worker/ping', async (req, res) => {
 
   const blenderStatus = await pingBlender(blenderHost, blenderPort);
   res.json({ worker: workerStatus, blender: { ok: blenderStatus.ok, message: blenderStatus.message } });
+});
+
+app.post('/api/worker/shutdown', async (req, res) => {
+  const prev = await readJson(CONFIG_DB, DEFAULT_CONFIG);
+  const workerUrl = (req.body?.workerUrl ?? prev.workerUrl ?? '').trim().replace(/\/+$/, '');
+  const apiKey = (req.body?.workerApiKey ?? prev.workerApiKey ?? '').trim();
+
+  let remoteShutdownOk = false;
+  let remoteMessage = 'Disconnected locally (no active remote URL)';
+
+  if (workerUrl) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 5000);
+      const headers = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
+      const r = await fetch(`${workerUrl}/shutdown`, { method: 'POST', headers, signal: ctrl.signal });
+      clearTimeout(t);
+      if (r.ok) {
+        remoteShutdownOk = true;
+        remoteMessage = 'สั่งปิด Colab GPU Runtime เรียบร้อยแล้ว (หยุดใช้ Compute Units ทันที)';
+      } else {
+        remoteMessage = `ตัดการเชื่อมต่อในเว็บแล้ว (Colab ตอบกลับ HTTP ${r.status})`;
+      }
+    } catch {
+      remoteMessage = 'ตัดการเชื่อมต่อในเว็บแล้ว (Colab อาจปิดตัวลงไปแล้ว)';
+    }
+  }
+
+  const next = {
+    ...DEFAULT_CONFIG,
+    ...prev,
+    workerMode: 'demo',
+    workerUrl: '',
+  };
+  await writeJson(CONFIG_DB, next);
+  res.json({ ok: true, remoteShutdownOk, message: remoteMessage, config: next });
 });
 
 // ==========================================================
@@ -416,10 +453,12 @@ app.post('/api/config', async (req, res) => {
   }
   const prev = await readJson(CONFIG_DB, DEFAULT_CONFIG);
   const next = {
+    ...DEFAULT_CONFIG,
     ...prev,
     workerMode: req.body.workerMode ?? prev.workerMode,
     workerUrl: (req.body.workerUrl ?? prev.workerUrl).trim().replace(/\/+$/, ''),
     workerApiKey: req.body.workerApiKey ?? prev.workerApiKey,
+    colabNotebookUrl: (req.body.colabNotebookUrl ?? prev.colabNotebookUrl ?? DEFAULT_CONFIG.colabNotebookUrl).trim(),
     blenderHost: req.body.blenderHost ?? prev.blenderHost,
     blenderPort: Number(req.body.blenderPort ?? prev.blenderPort),
   };

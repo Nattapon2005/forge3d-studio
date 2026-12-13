@@ -44,6 +44,7 @@ export interface StudioConfig {
   workerMode: 'demo' | 'custom_url' | 'modal';
   workerUrl: string;
   workerApiKey: string;
+  colabNotebookUrl?: string;
   blenderHost: string;
   blenderPort: number;
 }

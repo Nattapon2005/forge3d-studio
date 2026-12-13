@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import {
   Box,
   Download,
@@ -45,9 +46,10 @@ import {
 import { Viewport3D, type Viewport3DHandle } from './components/Viewport3D';
 import { LandingPage } from './components/LandingPage';
 import { SettingsModal } from './components/SettingsModal';
-import { TeamModal } from './components/TeamModal';
+import { TeamModal, computeHunterProfile } from './components/TeamModal';
 import { ShareView } from './components/ShareView';
 import { BillingModal } from './components/BillingModal';
+import { ColabControlPopover, type LiveGpuStatus } from './components/ColabControlPopover';
 import type {
   BackdropTheme,
   CameraPreset,
@@ -214,6 +216,12 @@ export default function App() {
     }
   });
   const [showAdvancedMesh, setShowAdvancedMesh] = useState(true);
+  const [colabPopoverOpen, setColabPopoverOpen] = useState(false);
+  const [gpuStatus, setGpuStatus] = useState<LiveGpuStatus>({
+    checked: false,
+    online: false,
+    message: 'Local Demo Mode',
+  });
 
   // Generation parameters (Text-to-3D + Image-to-3D + Multi-View 4-Slot)
   const [engines, setEngines] = useState<EngineInfo[]>([]);
@@ -355,7 +363,28 @@ export default function App() {
     ])
       .then(([engData, cfgData, meData, assetData, walletData, presetData]) => {
         if (engData.engines) setEngines(engData.engines);
-        if (cfgData.workerMode) setConfig(cfgData);
+        if (cfgData.workerMode) {
+          setConfig(cfgData);
+          if (cfgData.workerMode !== 'demo' && cfgData.workerUrl) {
+            fetch('/api/worker/ping', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ workerUrl: cfgData.workerUrl }),
+            })
+              .then((r) => r.json())
+              .then((ping) => {
+                setGpuStatus({
+                  checked: true,
+                  online: Boolean(ping?.worker?.ok),
+                  gpuName: ping?.worker?.details?.gpuName,
+                  idleMinutes: ping?.worker?.details?.idleMinutes,
+                  idleTimeoutMinutes: ping?.worker?.details?.idleTimeoutMinutes,
+                  message: ping?.worker?.message || 'Checked',
+                });
+              })
+              .catch(() => {});
+          }
+        }
         if (meData.ok) {
           setUser(meData.user);
           setWorkspaces(meData.workspaces || []);
@@ -790,6 +819,62 @@ export default function App() {
     }
   };
 
+  const refreshGpuStatus = async (urlOverride?: string): Promise<LiveGpuStatus> => {
+    const targetUrl = (urlOverride ?? (config.workerMode === 'demo' ? '' : config.workerUrl) ?? '').trim();
+    if (!targetUrl) {
+      const st: LiveGpuStatus = { checked: true, online: false, message: 'Local Demo Mode' };
+      setGpuStatus(st);
+      return st;
+    }
+    try {
+      const resp = await fetch('/api/worker/ping', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workerUrl: targetUrl }),
+      });
+      const ping = await resp.json();
+      const st: LiveGpuStatus = {
+        checked: true,
+        online: Boolean(ping?.worker?.ok),
+        gpuName: ping?.worker?.details?.gpuName,
+        idleMinutes: ping?.worker?.details?.idleMinutes,
+        idleTimeoutMinutes: ping?.worker?.details?.idleTimeoutMinutes,
+        message: ping?.worker?.message || 'Unreachable',
+      };
+      setGpuStatus(st);
+      if (st.online) {
+        notify('ok', `เชื่อมต่อ ${st.gpuName || 'Colab GPU'} สำเร็จ!`);
+      } else {
+        notify('err', `เชื่อมต่อ GPU ไม่สำเร็จ: ${st.message}`);
+      }
+      return st;
+    } catch (e) {
+      const st: LiveGpuStatus = { checked: true, online: false, message: String(e) };
+      setGpuStatus(st);
+      return st;
+    }
+  };
+
+  const handleShutdownGpu = async () => {
+    try {
+      const resp = await fetch('/api/worker/shutdown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workerUrl: config.workerUrl, workerApiKey: config.workerApiKey }),
+      });
+      const data = await resp.json();
+      if (data.ok) {
+        if (data.config) setConfig(data.config);
+        setGpuStatus({ checked: true, online: false, message: 'Local Demo Mode' });
+        notify('ok', data.message || 'สั่งปิด Colab GPU เรียบร้อยแล้ว');
+      } else {
+        notify('err', data.error || 'สั่งปิด GPU ไม่สำเร็จ');
+      }
+    } catch (e) {
+      notify('err', `Shutdown error: ${String(e)}`);
+    }
+  };
+
   const handleSelectTool = (tool: StudioTool) => {
     if (activeTool === tool && leftDrawerOpen) {
       setLeftDrawerOpen(false);
@@ -813,10 +898,12 @@ export default function App() {
   const activeWs = workspaces.find((w) => w.id === activeWorkspaceId);
   const workerBadge =
     config.workerMode === 'demo'
-      ? { label: 'Local Demo', dot: 'bg-amber-400' }
-      : config.workerUrl
-        ? { label: config.workerMode === 'modal' ? 'Modal GPU' : 'GPU Worker', dot: 'bg-emerald-400' }
-        : { label: 'GPU Unset', dot: 'bg-rose-400' };
+      ? { label: 'Colab GPU', dot: 'bg-zinc-400', online: false }
+      : gpuStatus.online
+        ? { label: gpuStatus.gpuName ? gpuStatus.gpuName.replace(/^NVIDIA\s+/i, '') : 'GPU Online', dot: 'bg-[#CCFF00] animate-pulse shadow-[0_0_8px_rgba(204,255,0,0.8)]', online: true }
+        : config.workerUrl
+          ? { label: config.workerMode === 'modal' ? 'Modal GPU' : 'GPU Standby', dot: 'bg-amber-400', online: false }
+          : { label: 'GPU Unset', dot: 'bg-rose-400', online: false };
 
   const toolMeta: Record<StudioTool, { title: string; subtitle: string }> = {
     create: { title: 'Create 3D', subtitle: 'Text, Image & 4-View to 3D Mesh' },
@@ -825,39 +912,57 @@ export default function App() {
     export: { title: 'Export & Bridge', subtitle: 'Free Formats, Share & Blender Rig' },
   };
 
-  const teamModalEl = teamModalOpen ? (
-    <TeamModal
-      user={user}
-      workspaces={workspaces}
-      activeWorkspaceId={activeWorkspaceId}
-      token={token}
-      onAuthSuccess={(newToken, newUser, newWorkspaces) => {
-        localStorage.setItem('forge3d_token', newToken);
-        setToken(newToken);
-        setUser(newUser);
-        setWorkspaces(newWorkspaces);
-        refreshWallet(newToken);
-      }}
-      onLogout={() => {
-        localStorage.removeItem('forge3d_token');
-        setToken('');
-        setUser(null);
-        setActiveWorkspaceId('ws_default');
-        loadWorkspaceAssets('ws_default');
-        refreshWallet('');
-      }}
-      onWorkspaceChange={(ws) => {
-        setWorkspaces((prev) => (prev.some((w) => w.id === ws.id) ? prev : [...prev, ws]));
-        setActiveWorkspaceId(ws.id);
-        loadWorkspaceAssets(ws.id);
-      }}
-      onClose={() => setTeamModalOpen(false)}
-    />
-  ) : null;
+  const hunterBadge = useMemo(
+    () => computeHunterProfile(assets.length, creditBalance, workspaces.length),
+    [assets.length, creditBalance, workspaces.length],
+  );
+
+  const teamModalEl = (
+    <AnimatePresence>
+      {teamModalOpen && (
+        <TeamModal
+          user={user}
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          token={token}
+          assets={assets}
+          creditBalance={creditBalance}
+          gpuOnline={gpuStatus.online}
+          gpuName={gpuStatus.gpuName}
+          onSelectAsset={(item) => {
+            setActiveAsset(item);
+            if (pageView !== 'studio') navigateView('studio');
+          }}
+          onOpenBilling={() => setBillingOpen(true)}
+          onAuthSuccess={(newToken, newUser, newWorkspaces) => {
+            localStorage.setItem('forge3d_token', newToken);
+            setToken(newToken);
+            setUser(newUser);
+            setWorkspaces(newWorkspaces);
+            refreshWallet(newToken);
+          }}
+          onLogout={() => {
+            localStorage.removeItem('forge3d_token');
+            setToken('');
+            setUser(null);
+            setActiveWorkspaceId('ws_default');
+            loadWorkspaceAssets('ws_default');
+            refreshWallet('');
+          }}
+          onWorkspaceChange={(ws) => {
+            setWorkspaces((prev) => (prev.some((w) => w.id === ws.id) ? prev : [...prev, ws]));
+            setActiveWorkspaceId(ws.id);
+            loadWorkspaceAssets(ws.id);
+          }}
+          onClose={() => setTeamModalOpen(false)}
+        />
+      )}
+    </AnimatePresence>
+  );
 
   if (pageView === 'landing') {
     return (
-      <>
+      <MotionConfig reducedMotion="user">
         <LandingPage
           onEnterStudio={() => navigateView('studio')}
           onOpenAuth={() => setTeamModalOpen(true)}
@@ -865,11 +970,12 @@ export default function App() {
           assets={assets}
         />
         {teamModalEl}
-      </>
+      </MotionConfig>
     );
   }
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="relative h-screen w-screen overflow-hidden bg-[#060609] text-zinc-100 select-none">
       {/* ============================================================
           LAYER 0: FULL-BLEED 3D STUDIO CANVAS (100% Edge-to-Edge)
@@ -914,7 +1020,7 @@ export default function App() {
       {/* ============================================================
           LAYER 1: FLOATING TOP BAR ISLANDS (Spline / Linear style)
       ============================================================ */}
-      <header className="pointer-events-none absolute top-3 inset-x-3 z-20 flex items-center justify-between gap-3">
+      <header className="pointer-events-none absolute top-3 inset-x-3 z-40 flex items-center justify-between gap-3">
         {/* Top-Left Brand + Showcase + Active Asset Island */}
         <div className="pointer-events-auto glass-pill rounded-full px-2 py-1.5 flex items-center gap-1.5 max-w-[48vw]">
           <button
@@ -994,38 +1100,66 @@ export default function App() {
             <span className="font-mono text-[11px]">{creditBalance} cr</span>
           </button>
 
-          <button
-            onClick={() => setSettingsOpen(true)}
-            className="flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-white/[0.08] hover:text-white transition cursor-pointer"
-            title="GPU Worker & Blender Bridge Settings"
-          >
-            <span className={`w-2 h-2 rounded-full ${workerBadge.dot}`} />
-            <span className="hidden lg:inline text-[11px] font-medium">{workerBadge.label}</span>
-          </button>
+          <div className="relative">
+            <button
+              onClick={() => setColabPopoverOpen((v) => !v)}
+              className={`flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs transition cursor-pointer ${
+                workerBadge.online
+                  ? 'bg-[#CCFF00]/12 border border-[#CCFF00]/35 text-[#CCFF00] hover:bg-[#CCFF00]/20'
+                  : 'text-zinc-300 hover:bg-white/[0.08] hover:text-white'
+              }`}
+              title="เชื่อมต่อ / สั่งปิด Google Colab GPU"
+            >
+              <span className={`w-2 h-2 rounded-full ${workerBadge.dot}`} />
+              <span className="hidden lg:inline text-[11px] font-medium max-w-[110px] truncate">{workerBadge.label}</span>
+              <ChevronDown className="w-3 h-3 opacity-60" />
+            </button>
+
+            <AnimatePresence>
+              {colabPopoverOpen && (
+                <ColabControlPopover
+                  config={config}
+                  gpuStatus={gpuStatus}
+                  onRefreshStatus={refreshGpuStatus}
+                  onSaveConfig={handleSaveConfig}
+                  onShutdownGpu={handleShutdownGpu}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                  onClose={() => setColabPopoverOpen(false)}
+                />
+              )}
+            </AnimatePresence>
+          </div>
 
           <div className="h-4 w-px bg-white/12 mx-0.5" />
 
-          {/* Top-Right Login / Account & Workspace Menu */}
+          {/* Top-Right Hunter Status / Login Pill */}
           <button
             onClick={() => setTeamModalOpen(true)}
-            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${
+            className={`flex items-center gap-1.5 rounded-full pl-1.5 pr-3 py-1 text-xs font-semibold transition cursor-pointer ${
               user
-                ? 'bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-white'
-                : 'bg-[#CCFF00] hover:bg-[#D9FF4D] text-zinc-950'
+                ? 'bg-gradient-to-r from-violet-500/18 via-white/[0.08] to-[#CCFF00]/12 hover:from-violet-500/28 hover:to-[#CCFF00]/22 border border-violet-400/35 text-white shadow-[0_0_20px_rgba(139,92,246,0.28)]'
+                : 'px-3 py-1.5 bg-[#CCFF00] hover:bg-[#D9FF4D] text-zinc-950'
             }`}
-            title="Account Login & Team Workspaces"
+            title="Open Player Status Window (Solo Leveling System)"
           >
             {user ? (
               <>
-                {user.avatarUrl ? (
-                  <img src={user.avatarUrl} alt={user.username} className="w-4 h-4 rounded-full object-cover" />
-                ) : (
-                  <span className="w-4 h-4 rounded-full bg-[#CCFF00]/25 text-[#CCFF00] text-[10px] font-bold flex items-center justify-center">
-                    {user.username.slice(0, 1).toUpperCase()}
+                <span className="relative w-5 h-5 shrink-0 flex items-center justify-center">
+                  <span className="solo-avatar-ring absolute inset-0 rounded-full" />
+                  <span className="relative w-[17px] h-[17px] rounded-full bg-[#090a12] overflow-hidden flex items-center justify-center">
+                    {user.avatarUrl ? (
+                      <img src={user.avatarUrl} alt={user.username} className="w-full h-full object-cover" />
+                    ) : (
+                      <span className="text-[9px] font-bold text-[#CCFF00]">
+                        {user.username.slice(0, 1).toUpperCase()}
+                      </span>
+                    )}
                   </span>
-                )}
-                <span className="max-w-[95px] truncate">{user.username}</span>
-                <ChevronDown className="w-3 h-3 text-zinc-400" />
+                </span>
+                <span className="max-w-[90px] truncate">{user.username}</span>
+                <span className="rounded-full bg-violet-500/25 border border-violet-400/35 px-1.5 py-0.5 text-[9px] font-mono font-bold text-[#CCFF00]">
+                  LV.{hunterBadge.level}
+                </span>
               </>
             ) : (
               <>
@@ -1067,18 +1201,28 @@ export default function App() {
               const Icon = item.icon;
               const active = leftDrawerOpen && activeTool === item.id;
               return (
-                <button
+                <motion.button
                   key={item.id}
                   onClick={() => handleSelectTool(item.id)}
-                  title={item.label}
-                  className={`group relative w-10 h-10 rounded-xl flex items-center justify-center transition cursor-pointer ${
-                    active
-                      ? 'bg-[#CCFF00] text-zinc-950 shadow-[0_0_16px_rgba(204,255,0,0.35)]'
-                      : 'text-zinc-400 hover:text-white hover:bg-white/[0.07]'
+                  whileHover={{ scale: 1.08 }}
+                  whileTap={{ scale: 0.91 }}
+                  transition={{ type: 'spring', stiffness: 460, damping: 24 }}
+                  className={`group relative w-10 h-10 rounded-xl flex items-center justify-center cursor-pointer ${
+                    active ? 'text-zinc-950' : 'text-zinc-400 hover:text-white'
                   }`}
                 >
-                  <Icon className="w-[18px] h-[18px]" />
-                </button>
+                  {active && (
+                    <motion.span
+                      layoutId="railActiveGlow"
+                      transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+                      className="absolute inset-0 rounded-xl bg-[#CCFF00] shadow-[0_0_22px_rgba(204,255,0,0.5)]"
+                    />
+                  )}
+                  <Icon className="relative z-10 w-[18px] h-[18px]" />
+                  <span className="pointer-events-none absolute left-[calc(100%+12px)] z-50 whitespace-nowrap rounded-lg glass-modal px-2.5 py-1 text-[11px] font-medium text-white opacity-0 -translate-x-2 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-200">
+                    {item.label}
+                  </span>
+                </motion.button>
               );
             })}
           </div>
@@ -1105,15 +1249,31 @@ export default function App() {
           </div>
         </nav>
 
-        {/* Floating Task Inspector Drawer */}
-        {leftDrawerOpen && (
-          <aside className="pointer-events-auto w-[320px] max-w-[calc(100vw-80px)] glass-panel rounded-2xl flex flex-col overflow-hidden">
+        {/* Floating Task Inspector Drawer (Framer Motion Futuristic Spring Blur-Unfold) */}
+        <AnimatePresence>
+          {leftDrawerOpen && (
+            <motion.aside
+              key="left-tool-drawer"
+              initial={{ opacity: 0, x: -36, scale: 0.95, filter: 'blur(10px)' }}
+              animate={{ opacity: 1, x: 0, scale: 1, filter: 'blur(0px)' }}
+              exit={{ opacity: 0, x: -30, scale: 0.96, filter: 'blur(8px)' }}
+              transition={{ type: 'spring', stiffness: 360, damping: 30, mass: 0.85 }}
+              className="pointer-events-auto w-[320px] max-w-[calc(100vw-80px)] glass-panel rounded-2xl flex flex-col overflow-hidden origin-left"
+            >
             {/* Drawer Header */}
             <div className="px-4 py-3 border-b border-white/[0.07] flex items-center justify-between shrink-0">
-              <div>
-                <h2 className="text-[13px] font-semibold text-white leading-tight">{toolMeta[activeTool].title}</h2>
-                <p className="text-[11px] text-zinc-500 mt-0.5">{toolMeta[activeTool].subtitle}</p>
-              </div>
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={activeTool}
+                  initial={{ opacity: 0, x: 10, filter: 'blur(4px)' }}
+                  animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
+                  exit={{ opacity: 0, x: -8, filter: 'blur(4px)' }}
+                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                >
+                  <h2 className="text-[13px] font-semibold text-white leading-tight">{toolMeta[activeTool].title}</h2>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">{toolMeta[activeTool].subtitle}</p>
+                </motion.div>
+              </AnimatePresence>
               <button
                 onClick={() => setLeftDrawerOpen(false)}
                 className="rounded-lg p-1.5 text-zinc-500 hover:bg-white/[0.07] hover:text-zinc-200 transition cursor-pointer"
@@ -1123,11 +1283,19 @@ export default function App() {
               </button>
             </div>
 
+            <AnimatePresence mode="wait">
             {/* ========================================
                 MODE 1: CREATE 3D
             ======================================== */}
             {activeTool === 'create' && (
-              <>
+              <motion.div
+                key="create"
+                initial={{ opacity: 0, x: 14, filter: 'blur(4px)' }}
+                animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
+                exit={{ opacity: 0, x: -12, filter: 'blur(4px)' }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                className="flex-1 flex flex-col min-h-0"
+              >
                 <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
                   {/* 3-Mode Input Switcher: Text-to-3D | Image | 4-View */}
                   <section className="space-y-2.5">
@@ -1145,12 +1313,19 @@ export default function App() {
                           <button
                             key={tab.id}
                             onClick={() => setInputMode(tab.id)}
-                            className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition cursor-pointer ${
-                              active ? 'bg-[#CCFF00] text-zinc-950 font-semibold' : 'text-zinc-400 hover:text-white'
+                            className={`relative flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition cursor-pointer ${
+                              active ? 'text-zinc-950 font-semibold' : 'text-zinc-400 hover:text-white'
                             }`}
                           >
-                            <Icon className="w-3 h-3" />
-                            <span>{tab.label}</span>
+                            {active && (
+                              <motion.span
+                                layoutId="inputModePill"
+                                transition={{ type: 'spring', stiffness: 440, damping: 32 }}
+                                className="absolute inset-0 rounded-lg bg-[#CCFF00] shadow-[0_0_14px_rgba(204,255,0,0.35)]"
+                              />
+                            )}
+                            <Icon className="relative z-10 w-3 h-3" />
+                            <span className="relative z-10">{tab.label}</span>
                           </button>
                         );
                       })}
@@ -1587,7 +1762,7 @@ export default function App() {
                   <button
                     onClick={handleGenerate}
                     disabled={activeJob?.status === 'processing' || activeJob?.status === 'queued'}
-                    className="w-full flex items-center justify-center gap-2 rounded-xl bg-[#CCFF00] hover:bg-[#D9FF4D] py-2.5 text-[13px] font-bold text-zinc-950 shadow-[0_0_24px_rgba(204,255,0,0.25)] disabled:opacity-45 transition cursor-pointer"
+                    className="btn-acid-shimmer w-full flex items-center justify-center gap-2 rounded-xl bg-[#CCFF00] hover:bg-[#D9FF4D] py-2.5 text-[13px] font-bold text-zinc-950 shadow-[0_0_24px_rgba(204,255,0,0.28)] hover:shadow-[0_0_32px_rgba(204,255,0,0.45)] disabled:opacity-45 transition cursor-pointer"
                   >
                     <Sparkles className="w-4 h-4" />
                     {activeJob?.status === 'processing'
@@ -1597,14 +1772,21 @@ export default function App() {
                         : 'Generate 3D Model'}
                   </button>
                 </div>
-              </>
+              </motion.div>
             )}
 
             {/* ========================================
                 MODE 2: TEXTURE RE-PAINT & LIVE PBR
             ======================================== */}
             {activeTool === 'texture' && (
-              <div className="flex-1 overflow-y-auto p-3.5 space-y-5">
+              <motion.div
+                key="texture"
+                initial={{ opacity: 0, x: 14, filter: 'blur(4px)' }}
+                animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
+                exit={{ opacity: 0, x: -12, filter: 'blur(4px)' }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                className="flex-1 overflow-y-auto p-3.5 space-y-5"
+              >
                 {/* AI Texture Re-Paint */}
                 <section className="space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -1737,14 +1919,21 @@ export default function App() {
                     </div>
                   </div>
                 </section>
-              </div>
+              </motion.div>
             )}
 
             {/* ========================================
                 MODE 3: STUDIO LIGHTING & HDRI ENVIRONMENT
             ======================================== */}
             {activeTool === 'lighting' && (
-              <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+              <motion.div
+                key="lighting"
+                initial={{ opacity: 0, x: 14, filter: 'blur(4px)' }}
+                animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
+                exit={{ opacity: 0, x: -12, filter: 'blur(4px)' }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                className="flex-1 overflow-y-auto p-3.5 space-y-4"
+              >
                 <section className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-medium text-zinc-400">HDRI &amp; Light Mood</span>
@@ -1832,14 +2021,21 @@ export default function App() {
                   <Camera className="w-4 h-4" />
                   <span>Capture Studio PNG Snapshot</span>
                 </button>
-              </div>
+              </motion.div>
             )}
 
             {/* ========================================
                 MODE 4: EXPORT & BLENDER BRIDGE
             ======================================== */}
             {activeTool === 'export' && (
-              <div className="flex-1 overflow-y-auto p-3.5 space-y-4">
+              <motion.div
+                key="export"
+                initial={{ opacity: 0, x: 14, filter: 'blur(4px)' }}
+                animate={{ opacity: 1, x: 0, filter: 'blur(0px)' }}
+                exit={{ opacity: 0, x: -12, filter: 'blur(4px)' }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+                className="flex-1 overflow-y-auto p-3.5 space-y-4"
+              >
                 {/* Active Asset Summary */}
                 <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3 flex items-center gap-3">
                   <div className="w-10 h-10 rounded-lg bg-white/[0.05] border border-white/[0.08] flex items-center justify-center shrink-0 overflow-hidden">
@@ -1977,17 +2173,27 @@ export default function App() {
                     </div>
                   )}
                 </section>
-              </div>
+              </motion.div>
             )}
-          </aside>
-        )}
+            </AnimatePresence>
+            </motion.aside>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* ============================================================
-          LAYER 3: RIGHT FLOATING ASSET LIBRARY & MESH TELEMETRY
+          LAYER 3: RIGHT FLOATING ASSET LIBRARY & MESH TELEMETRY (Framer Motion Spring Slide)
       ============================================================ */}
-      {rightDrawerOpen && (
-        <aside className="pointer-events-auto absolute top-[66px] bottom-3 right-3 z-20 w-[276px] max-w-[calc(100vw-24px)] glass-panel rounded-2xl flex flex-col overflow-hidden">
+      <AnimatePresence>
+        {rightDrawerOpen && (
+          <motion.aside
+            key="right-assets-drawer"
+            initial={{ opacity: 0, x: 36, scale: 0.95, filter: 'blur(10px)' }}
+            animate={{ opacity: 1, x: 0, scale: 1, filter: 'blur(0px)' }}
+            exit={{ opacity: 0, x: 30, scale: 0.96, filter: 'blur(8px)' }}
+            transition={{ type: 'spring', stiffness: 360, damping: 30, mass: 0.85 }}
+            className="pointer-events-auto absolute top-[66px] bottom-3 right-3 z-20 w-[276px] max-w-[calc(100vw-24px)] glass-panel rounded-2xl flex flex-col overflow-hidden origin-right"
+          >
           <div className="px-3.5 py-3 border-b border-white/[0.07] flex items-center justify-between shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <Layers className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
@@ -2197,13 +2403,19 @@ export default function App() {
               <span className="text-zinc-300">{meshStats.sizeText}</span>
             </div>
           </div>
-        </aside>
-      )}
+          </motion.aside>
+        )}
+      </AnimatePresence>
 
       {/* ============================================================
-          LAYER 4: FLOATING BOTTOM VIEWPORT PILL TOOLBAR
+          LAYER 4: FLOATING BOTTOM VIEWPORT PILL TOOLBAR (Collision-Free Dynamic Center)
       ============================================================ */}
-      <div className="pointer-events-auto absolute bottom-3.5 left-1/2 -translate-x-1/2 z-20 glass-pill rounded-2xl px-2 py-1.5 flex items-center gap-1 max-w-[92vw] overflow-x-auto">
+      <div
+        className={`pointer-events-none absolute bottom-3.5 z-20 flex justify-center px-2 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          leftDrawerOpen ? 'left-[400px]' : 'left-[76px]'
+        } ${rightDrawerOpen ? 'right-[296px]' : 'right-3'}`}
+      >
+        <div className="pointer-events-auto glass-pill rounded-2xl px-2 py-1.5 flex items-center gap-1 max-w-full overflow-x-auto no-scrollbar">
         {/* Shading Modes + 3D Particle Reconstruction */}
         <div className="flex items-center gap-0.5">
           {(
@@ -2218,15 +2430,24 @@ export default function App() {
             <button
               key={mode.id}
               onClick={() => setShading(mode.id)}
-              className={`rounded-xl px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+              className={`relative rounded-xl px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
                 shading === mode.id
-                  ? mode.id === 'particles'
-                    ? 'bg-gradient-to-r from-[#CCFF00] to-violet-400 text-zinc-950 font-bold shadow-[0_0_16px_rgba(204,255,0,0.4)]'
-                    : 'bg-white text-zinc-950 shadow-sm'
+                  ? 'text-zinc-950 font-semibold'
                   : 'text-zinc-400 hover:bg-white/[0.07] hover:text-white'
               }`}
             >
-              {mode.label}
+              {shading === mode.id && (
+                <motion.span
+                  layoutId="dockShadingPill"
+                  transition={{ type: 'spring', stiffness: 440, damping: 30 }}
+                  className={`absolute inset-0 rounded-xl ${
+                    mode.id === 'particles'
+                      ? 'bg-gradient-to-r from-[#CCFF00] to-violet-400 shadow-[0_0_16px_rgba(204,255,0,0.45)]'
+                      : 'bg-white shadow-sm'
+                  }`}
+                />
+              )}
+              <span className="relative z-10">{mode.label}</span>
             </button>
           ))}
         </div>
@@ -2357,6 +2578,7 @@ export default function App() {
         >
           <Camera className="w-3.5 h-3.5" />
         </button>
+        </div>
       </div>
 
       {/* ============================================================
@@ -2364,7 +2586,7 @@ export default function App() {
       ============================================================ */}
       {toast && (
         <div
-          className={`fixed top-[68px] left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium shadow-2xl backdrop-blur-xl ${
+          className={`animate-toast-in fixed top-[68px] left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-medium shadow-2xl backdrop-blur-xl ${
             toast.type === 'ok'
               ? 'border-emerald-500/35 bg-[#0e1714]/90 text-emerald-200'
               : 'border-rose-500/35 bg-[#1b1012]/90 text-rose-200'
@@ -2396,5 +2618,6 @@ export default function App() {
         />
       )}
     </div>
+    </MotionConfig>
   );
 }

@@ -61,7 +61,7 @@ export function SettingsModal({ config, onSave, onClose }: SettingsModalProps) {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg rounded-[28px] glass-modal overflow-hidden"
+        className="animate-glass-pop w-full max-w-lg rounded-[28px] glass-modal overflow-hidden"
       >
         <div className="flex items-center justify-between border-b border-white/[0.08] px-6 py-4">
           <div className="flex items-center gap-2.5">
@@ -120,6 +120,18 @@ export function SettingsModal({ config, onSave, onClose }: SettingsModalProps) {
                   value={draft.workerUrl}
                   onChange={(e) => setDraft({ ...draft, workerUrl: e.target.value })}
                   placeholder="https://xxxx.trycloudflare.com"
+                  className="w-full rounded-xl border border-white/[0.1] bg-black/40 px-3 py-2 text-xs text-white placeholder:text-zinc-600 focus:border-white/35 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-zinc-300 mb-1.5">
+                  Colab Notebook URL (สำหรับปุ่ม Open Colab 1 คลิก)
+                </label>
+                <input
+                  type="text"
+                  value={draft.colabNotebookUrl || ''}
+                  onChange={(e) => setDraft({ ...draft, colabNotebookUrl: e.target.value })}
+                  placeholder="https://colab.research.google.com/drive/..."
                   className="w-full rounded-xl border border-white/[0.1] bg-black/40 px-3 py-2 text-xs text-white placeholder:text-zinc-600 focus:border-white/35 focus:outline-none"
                 />
               </div>

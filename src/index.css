@@ -110,3 +110,285 @@
     0 12px 34px rgba(0, 0, 0, 0.45),
     inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
+
+/* ============================================================
+   UI MOTION & TACTILE MICRO-INTERACTIONS (Void + Acid Lime)
+============================================================ */
+@layer base {
+  button:not(:disabled) {
+    transition-property: transform, background-color, border-color, color, box-shadow, opacity;
+    transition-duration: 180ms;
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  button:not(:disabled):active {
+    transform: scale(0.96);
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes panelSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes glassPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toastSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-panel-slide {
+  animation: panelSlideIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-glass-pop {
+  animation: glassPopIn 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-toast-in {
+  animation: toastSlideUp 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Subtle luminous diagonal sheen on primary Acid-Lime CTAs */
+.btn-acid-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.btn-acid-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.42) 48%,
+    transparent 76%
+  );
+  transform: translateX(-125%);
+  transition: transform 620ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+.btn-acid-shimmer:hover::after {
+  transform: translateX(125%);
+}
+
+/* Spring drawer easing utility */
+.drawer-spring {
+  transition:
+    transform 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ============================================================
+   SOLO LEVELING SHADOW MONARCH SYSTEM WINDOW & BLACK-VIOLET AURA
+   Obsidian Void #040407 + Shadow Black Smoke + Deep Violet #7C3AED + Acid Lime #CCFF00
+============================================================ */
+@keyframes soloAuraPulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgba(139, 92, 246, 0.28),
+      0 0 26px rgba(88, 28, 135, 0.55),
+      0 0 65px rgba(5, 5, 12, 0.95),
+      0 0 95px rgba(109, 40, 217, 0.25),
+      inset 0 1px 0 rgba(255, 255, 255, 0.10),
+      inset 0 0 38px rgba(0, 0, 0, 0.85);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(167, 139, 250, 0.45),
+      0 0 38px rgba(124, 58, 237, 0.62),
+      0 0 80px rgba(0, 0, 0, 0.98),
+      0 0 115px rgba(139, 92, 246, 0.34),
+      0 0 22px rgba(204, 255, 0, 0.14),
+      inset 0 1px 0 rgba(204, 255, 0, 0.22),
+      inset 0 0 46px rgba(15, 6, 32, 0.9);
+  }
+}
+
+@keyframes shadowPlumeRise {
+  0% {
+    transform: translateY(18px) scale(0.88) rotate(0deg);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.92;
+  }
+  75% {
+    opacity: 0.65;
+  }
+  100% {
+    transform: translateY(-95px) scale(1.22) rotate(var(--plume-rot, 8deg));
+    opacity: 0;
+  }
+}
+
+@keyframes shadowFlameWave {
+  0%,
+  100% {
+    transform: scale(1) translateY(0px);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.045, 1.07) translateY(-10px);
+    opacity: 1;
+  }
+}
+
+@keyframes soloScanSweep {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.42;
+  }
+  85% {
+    opacity: 0.32;
+  }
+  100% {
+    transform: translateY(420%);
+    opacity: 0;
+  }
+}
+
+@keyframes soloRingSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes soloEmberRise {
+  0% {
+    transform: translateY(18px) translateX(0) scale(0.6);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translateY(-150px) translateX(var(--ember-drift, 12px)) scale(1.15);
+    opacity: 0;
+  }
+}
+
+.solo-system-frame {
+  background: linear-gradient(
+    180deg,
+    rgba(9, 8, 15, 0.94) 0%,
+    rgba(4, 4, 8, 0.96) 52%,
+    rgba(6, 5, 12, 0.95) 100%
+  );
+  backdrop-filter: blur(40px) saturate(160%);
+  -webkit-backdrop-filter: blur(40px) saturate(160%);
+  border: 1px solid rgba(139, 92, 246, 0.34);
+  animation: soloAuraPulse 3.8s ease-in-out infinite;
+}
+
+.solo-shadow-corona {
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(124, 58, 237, 0.42) 0%, rgba(10, 6, 22, 0.92) 44%, transparent 74%),
+    radial-gradient(ellipse at 0% 55%, rgba(0, 0, 0, 0.96) 0%, rgba(88, 28, 135, 0.38) 45%, transparent 72%),
+    radial-gradient(ellipse at 100% 55%, rgba(0, 0, 0, 0.96) 0%, rgba(88, 28, 135, 0.38) 45%, transparent 72%),
+    radial-gradient(ellipse at 50% 100%, rgba(0, 0, 0, 0.98) 0%, rgba(76, 29, 149, 0.45) 48%, transparent 75%);
+  filter: blur(22px);
+  animation: shadowFlameWave 4.2s ease-in-out infinite;
+}
+
+.solo-shadow-plume {
+  background: radial-gradient(
+    ellipse at 50% 60%,
+    rgba(0, 0, 0, 0.96) 0%,
+    rgba(30, 10, 58, 0.85) 42%,
+    rgba(124, 58, 237, 0.34) 68%,
+    transparent 100%
+  );
+  filter: blur(11px);
+  animation: shadowPlumeRise var(--plume-dur, 3.6s) ease-out infinite;
+  animation-delay: var(--plume-delay, 0s);
+}
+
+.solo-scan-beam {
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(124, 58, 237, 0.08) 45%,
+    rgba(204, 255, 0, 0.11) 50%,
+    rgba(124, 58, 237, 0.08) 55%,
+    transparent 100%
+  );
+  animation: soloScanSweep 5.6s linear infinite;
+}
+
+.solo-avatar-ring {
+  background: conic-gradient(
+    from 0deg,
+    #ccff00 0deg,
+    #7c3aed 115deg,
+    rgba(10, 6, 22, 0.45) 215deg,
+    #a78bfa 300deg,
+    #ccff00 360deg
+  );
+  animation: soloRingSpin 5.2s linear infinite;
+}
+
+.solo-ember {
+  animation: soloEmberRise var(--ember-dur, 4.2s) ease-out infinite;
+  animation-delay: var(--ember-delay, 0s);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-panel-slide,
+  .animate-glass-pop,
+  .animate-toast-in,
+  .solo-system-frame,
+  .solo-shadow-corona,
+  .solo-shadow-plume,
+  .solo-scan-beam,
+  .solo-avatar-ring,
+  .solo-ember {
+    animation: none !important;
+  }
+  .drawer-spring,
+  button:not(:disabled) {
+    transition-duration: 0.01ms !important;
+  }
+  .btn-acid-shimmer::after {
+    display: none;
+  }
+}
